@@ -251,6 +251,16 @@ export const SyllabusTrackerView: React.FC<SyllabusTrackerViewProps> = ({
             </div>
           </div>
 
+          {!summary.academicYearVerified && summary.versionWarning && (
+            <div className="rounded-xl border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="font-bold">Academic Cycle / Edition Notice</div>
+                <p className="leading-relaxed opacity-90">{summary.versionWarning}</p>
+              </div>
+            </div>
+          )}
+
           {/* 6 KPI Summary Row */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             <div className="rounded-xl bg-slate-50 dark:bg-[#090e1a] border border-slate-200/80 dark:border-[#1e2a47] p-3.5">

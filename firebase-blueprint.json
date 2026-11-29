@@ -1,23 +1,47 @@
 {
   "entities": {
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "User profile and student preferences",
+    "UserStudyWorkspace": {
+      "title": "UserStudyWorkspace",
+      "description": "Private per-user study profile, active learning goal, goal snapshots, topic mastery, notes, flashcards, mock tests, and conversations.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
         "email": { "type": "string" },
         "name": { "type": "string" },
-        "grade": { "type": "string" },
-        "primarySubject": { "type": "string" }
+        "profile": {
+          "type": "object",
+          "properties": {
+            "userId": { "type": "string" },
+            "email": { "type": "string" },
+            "name": { "type": "string" },
+            "grade": { "type": "string" },
+            "selectedClass": { "type": "string" },
+            "educationBoard": { "type": "string" },
+            "academicYear": { "type": "string" },
+            "medium": { "type": "string" },
+            "competitiveExam": { "type": "string" },
+            "targetExamYear": { "type": "string" },
+            "preparationLevel": { "type": "string" },
+            "primarySubject": { "type": "string" },
+            "activeGoalId": { "type": "string" }
+          }
+        },
+        "notes": { "type": "array" },
+        "flashcards": { "type": "array" },
+        "mockTests": { "type": "array" },
+        "tasks": { "type": "array" },
+        "conversations": { "type": "array" },
+        "topicProgress": { "type": "object" },
+        "goalSnapshots": { "type": "object" },
+        "updatedAt": { "type": "number" }
       },
-      "required": ["userId", "email", "name"]
+      "required": ["profile"]
     }
   },
   "firestore": {
     "/users/{userId}": {
-      "schema": "UserProfile",
-      "description": "Personal student profile and study data"
+      "schema": "UserStudyWorkspace",
+      "description": "Strict owner-only personal student workspace (isolated even across 2-member Family Plan seats)."
     }
   }
 }

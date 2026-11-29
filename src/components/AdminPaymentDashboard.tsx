@@ -33,6 +33,10 @@ import {
   CreditCard,
   QrCode,
   X,
+  Users,
+  BarChart3,
+  Layers,
+  Trash2,
 } from 'lucide-react';
 import {
   PaymentRequest,
@@ -45,8 +49,12 @@ import {
   BillingDuration,
   CouponType,
   CouponCategory,
+  ProductId,
+  ProductPlanConfig,
+  ProductSubscriptionRecord,
+  FamilyMembership,
 } from '../types';
-import { subscriptionService } from '../lib/subscriptionService';
+import { subscriptionService, AdminAnalyticsSummary } from '../lib/subscriptionService';
 import { AdminPasswordOverlay } from './AdminPasswordOverlay';
 
 interface AdminPaymentDashboardProps {
@@ -58,7 +66,9 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
   adminEmail,
   onBackToDashboard,
 }) => {
-  const [activeTab, setActiveTab] = useState<'payments' | 'coupons' | 'pricing' | 'audit'>('payments');
+  const [activeTab, setActiveTab] = useState<
+    'payments' | 'coupons' | 'pricing' | 'subscriptions' | 'analytics' | 'audit'
+  >('payments');
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -76,6 +86,7 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
   // Review Modal State
   const [reviewAction, setReviewAction] = useState<'approve' | 'reject'>('approve');
   const [approvedPlan, setApprovedPlan] = useState<SubscriptionTier>('plus');
+  const [approvedProductIds, setApprovedProductIds] = useState<ProductId[]>(['school']);
   const [approvedDuration, setApprovedDuration] = useState<BillingDuration>('monthly');
   const [adminNotes, setAdminNotes] = useState('');
   const [rejectionReason, setRejectionReason] = useState('');
@@ -98,8 +109,43 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
   const [newDescription, setNewDescription] = useState('');
   const [submittingCoupon, setSubmittingCoupon] = useState(false);
 
-  // Pricing State
+  // Pricing & Product Plans State
   const [plans, setPlans] = useState<PlanConfig[]>([]);
+  const [productPlans, setProductPlans] = useState<ProductPlanConfig[]>([]);
+  const [selectedEditProductId, setSelectedEditProductId] = useState<ProductId>('upsc');
+  const [familyDiscountEdit, setFamilyDiscountEdit] = useState<number>(25);
+  const [productPricingEdit, setProductPricingEdit] = useState<{
+    monthlyPrice: number;
+    yearlyPrice: number;
+    freeAiPerDay: number;
+    freeNotesPerDay: number;
+    freeTestsPerMonth: number;
+    premiumAiPerDay: number;
+    premiumNotesPerDay: number;
+    premiumTestsPerMonth: number;
+  }>({
+    monthlyPrice: 249,
+    yearlyPrice: 2499,
+    freeAiPerDay: 8,
+    freeNotesPerDay: 3,
+    freeTestsPerMonth: 2,
+    premiumAiPerDay: 150,
+    premiumNotesPerDay: 40,
+    premiumTestsPerMonth: 999,
+  });
+
+  // Subscriptions & Families State
+  const [productSubscriptions, setProductSubscriptions] = useState<ProductSubscriptionRecord[]>([]);
+  const [families, setFamilies] = useState<FamilyMembership[]>([]);
+  const [grantEmail, setGrantEmail] = useState('');
+  const [grantProductId, setGrantProductId] = useState<ProductId>('upsc');
+  const [grantDuration, setGrantDuration] = useState<BillingDuration>('monthly');
+  const [grantDays, setGrantDays] = useState<number>(30);
+  const [subActionMsg, setSubActionMsg] = useState<string | null>(null);
+
+  // Analytics State
+  const [analytics, setAnalytics] = useState<AdminAnalyticsSummary | null>(null);
+
   const [merchantConfig, setMerchantConfig] = useState<MerchantPaymentConfig | undefined>(undefined);
   const [pricingEdit, setPricingEdit] = useState<{
     plusMonthly: number;
@@ -127,9 +173,24 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
   // Audit Logs State
   const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
 
+  const syncProductEditorFromList = (list: ProductPlanConfig[], targetId: ProductId) => {
+    const found = list.find(p => p.id === targetId) || list[0];
+    if (!found) return;
+    setProductPricingEdit({
+      monthlyPrice: found.monthlyPrice,
+      yearlyPrice: found.yearlyPrice,
+      freeAiPerDay: found.freeLimits.aiRequestsPerDay,
+      freeNotesPerDay: found.freeLimits.notesGenerationsPerDay,
+      freeTestsPerMonth: found.freeLimits.testsGenerationsPerMonth,
+      premiumAiPerDay: found.premiumLimits.aiRequestsPerDay,
+      premiumNotesPerDay: found.premiumLimits.notesGenerationsPerDay,
+      premiumTestsPerMonth: found.premiumLimits.testsGenerationsPerMonth,
+    });
+  };
+
   useEffect(() => {
     if (isAuthenticated) {
-      loadAllData();
+      void loadAllData();
     }
   }, [adminEmail, activeTab, isAuthenticated]);
 
@@ -165,6 +226,11 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
             proYearly: proP?.yearlyPrice ?? 1999,
           });
         }
+        if (plansRes.productPlans) {
+          setProductPlans(plansRes.productPlans);
+          syncProductEditorFromList(plansRes.productPlans, selectedEditProductId);
+        }
+        setFamilyDiscountEdit(plansRes.familyDiscountPercent ?? 25);
         if (plansRes.merchantConfig) {
           const mc = plansRes.merchantConfig;
           setMerchantConfig(mc as MerchantPaymentConfig);
@@ -178,6 +244,14 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
             branchName: mc.branchName || 'Online / MobiKwik UPI Network',
           });
         }
+      } else if (activeTab === 'subscriptions') {
+        const subRes = await subscriptionService.getAdminSubscriptions(adminEmail);
+        setProductSubscriptions(subRes.productSubscriptions);
+        setFamilies(subRes.families);
+      } else if (activeTab === 'analytics') {
+        const anRes = await subscriptionService.getAdminAnalytics(adminEmail);
+        setAnalytics(anRes.analytics);
+        setFamilies(anRes.families);
       } else if (activeTab === 'audit') {
         const logs = await subscriptionService.getAdminAuditLogs(adminEmail);
         setAuditLogs(logs);
@@ -198,6 +272,13 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
     setSelectedPayment(req);
     setReviewAction(action);
     setApprovedPlan(req.plan);
+    setApprovedProductIds(
+      req.approvedProductIds && req.approvedProductIds.length > 0
+        ? req.approvedProductIds
+        : req.productIds && req.productIds.length > 0
+        ? req.productIds
+        : ['school']
+    );
     setApprovedDuration(req.duration);
     setAdminNotes(req.adminNotes || '');
     setRejectionReason(req.rejectionReason || '');
@@ -212,13 +293,14 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
       await subscriptionService.reviewPayment(adminEmail, selectedPayment.id, {
         action: reviewAction,
         approvedPlan,
+        approvedProductIds,
         approvedDuration,
         adminNotes,
         rejectionReason,
       });
 
       setSelectedPayment(null);
-      loadAllData();
+      await loadAllData();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Review action failed';
       setReviewError(msg);
@@ -279,11 +361,68 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
         subscriptionService.updatePlanPrice(adminEmail, 'plus', pricingEdit.plusMonthly, pricingEdit.plusYearly),
         subscriptionService.updatePlanPrice(adminEmail, 'pro', pricingEdit.proMonthly, pricingEdit.proYearly),
       ]);
-      setPricingSuccessMsg('Plan pricing successfully updated on the server!');
+      setPricingSuccessMsg('Legacy pricing updated on the server!');
       setTimeout(() => setPricingSuccessMsg(null), 4000);
-      loadAllData();
+      await loadAllData();
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : 'Failed to update pricing');
+    }
+  };
+
+  const handleSaveProductConfig = async () => {
+    try {
+      const res = await subscriptionService.updateProductPlan(adminEmail, selectedEditProductId, {
+        monthlyPrice: productPricingEdit.monthlyPrice,
+        yearlyPrice: productPricingEdit.yearlyPrice,
+        freeLimits: {
+          aiRequestsPerDay: productPricingEdit.freeAiPerDay,
+          notesGenerationsPerDay: productPricingEdit.freeNotesPerDay,
+          testsGenerationsPerMonth: productPricingEdit.freeTestsPerMonth,
+        },
+        premiumLimits: {
+          aiRequestsPerDay: productPricingEdit.premiumAiPerDay,
+          notesGenerationsPerDay: productPricingEdit.premiumNotesPerDay,
+          testsGenerationsPerMonth: productPricingEdit.premiumTestsPerMonth,
+        },
+      });
+      await subscriptionService.updateFamilyDiscount(adminEmail, familyDiscountEdit);
+      setProductPlans(res.products);
+      setPricingSuccessMsg(
+        `Saved ${selectedEditProductId.toUpperCase()} limits/pricing & ${familyDiscountEdit}% Family Bundle discount!`
+      );
+      setTimeout(() => setPricingSuccessMsg(null), 4000);
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to update product configuration');
+    }
+  };
+
+  const handleGrantSubscription = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!grantEmail.trim()) return;
+    setSubActionMsg(null);
+    try {
+      await subscriptionService.grantAdminProductSubscription(adminEmail, {
+        studentEmail: grantEmail.trim(),
+        productId: grantProductId,
+        billingDuration: grantDuration,
+        durationDays: grantDays,
+      });
+      setSubActionMsg(`Granted ${grantProductId.toUpperCase()} Premium to ${grantEmail.trim()}.`);
+      setGrantEmail('');
+      await loadAllData();
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to grant subscription');
+    }
+  };
+
+  const handleRevokeSubscription = async (email: string, pid: ProductId) => {
+    setSubActionMsg(null);
+    try {
+      await subscriptionService.revokeAdminProductSubscription(adminEmail, email, pid);
+      setSubActionMsg(`Revoked ${pid.toUpperCase()} subscription for ${email}.`);
+      await loadAllData();
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to revoke subscription');
     }
   };
 
@@ -388,8 +527,10 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
         <div className="flex flex-wrap gap-2 p-1.5 bg-slate-100 dark:bg-slate-800/80 rounded-2xl">
           {[
             { id: 'payments', label: 'Payment Requests', icon: FileCheck },
-            { id: 'coupons', label: 'Coupon & Friends Manager', icon: Tag },
-            { id: 'pricing', label: 'Plan Pricing & UPI Settings', icon: Sliders },
+            { id: 'pricing', label: 'Plans, Quotas & UPI', icon: Sliders },
+            { id: 'subscriptions', label: 'Subscriptions & Families', icon: Users },
+            { id: 'analytics', label: 'Product Analytics', icon: BarChart3 },
+            { id: 'coupons', label: 'Coupons', icon: Tag },
             { id: 'audit', label: 'Audit Logs', icon: FileText },
           ].map(tab => {
             const Icon = tab.icon;
@@ -397,7 +538,7 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
             return (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id as any)}
+                onClick={() => setActiveTab(tab.id as typeof activeTab)}
                 className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                   isActive
                     ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
@@ -482,8 +623,15 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
                     ) : (
                       payments.map(req => (
                         <tr key={req.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/20">
-                          <td className="p-3 font-mono font-bold text-slate-900 dark:text-white">
-                            {req.id}
+                          <td className="p-3">
+                            <div className="font-mono font-bold text-slate-900 dark:text-white">
+                              {req.id}
+                            </div>
+                            {req.orderId && (
+                              <div className="font-mono text-[10px] text-slate-400">
+                                {req.orderId}
+                              </div>
+                            )}
                           </td>
                           <td className="p-3">
                             <div className="font-bold text-slate-900 dark:text-white">
@@ -494,10 +642,17 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
                             </div>
                           </td>
                           <td className="p-3">
-                            <span className="font-bold uppercase text-indigo-600 dark:text-indigo-400">
-                              {req.approvedPlan || req.plan}
-                            </span>
-                            <span className="text-slate-400 ml-1 capitalize">({req.approvedDuration || req.duration})</span>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="font-bold uppercase text-indigo-600 dark:text-indigo-400">
+                                {(req.approvedProductIds || req.productIds || [req.approvedPlan || req.plan]).join(', ')}
+                              </span>
+                              <span className="text-slate-400 capitalize">({req.approvedDuration || req.duration})</span>
+                              {req.isFamilyBundle && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                                  2-Seat Family
+                                </span>
+                              )}
+                            </div>
                             {req.couponCodeApplied && (
                               <div className="text-[10px] text-emerald-600 font-mono">
                                 Coupon: {req.couponCodeApplied} (-₹{req.discountAmount})
@@ -791,7 +946,155 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
                   onClick={handleSavePlanPrices}
                   className="w-full py-2.5 rounded-xl font-bold text-xs bg-indigo-600 hover:bg-indigo-500 text-white shadow-md cursor-pointer"
                 >
-                  Save New Prices
+                  Save Legacy Tier Prices
+                </button>
+              </div>
+
+              {/* 4-Product Pricing & Configurable Usage Quotas */}
+              <div className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-emerald-600" />
+                    <span>4-Product Pricing, Quotas & Family Discount</span>
+                  </h4>
+                  <select
+                    value={selectedEditProductId}
+                    onChange={e => {
+                      const nextId = e.target.value as ProductId;
+                      setSelectedEditProductId(nextId);
+                      syncProductEditorFromList(productPlans, nextId);
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700"
+                  >
+                    <option value="upsc">UPSC (Civil Services)</option>
+                    <option value="neet">NEET (Medical)</option>
+                    <option value="jee">JEE (Engineering)</option>
+                    <option value="school">School (Classes 5–10)</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">Monthly (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={productPricingEdit.monthlyPrice}
+                      onChange={e =>
+                        setProductPricingEdit({ ...productPricingEdit, monthlyPrice: Number(e.target.value) })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">Yearly (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={productPricingEdit.yearlyPrice}
+                      onChange={e =>
+                        setProductPricingEdit({ ...productPricingEdit, yearlyPrice: Number(e.target.value) })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">Family Discount (%)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="60"
+                      value={familyDiscountEdit}
+                      onChange={e => setFamilyDiscountEdit(Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">Free AI / Day</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={productPricingEdit.freeAiPerDay}
+                      onChange={e =>
+                        setProductPricingEdit({ ...productPricingEdit, freeAiPerDay: Number(e.target.value) })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">Free Notes / Day</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={productPricingEdit.freeNotesPerDay}
+                      onChange={e =>
+                        setProductPricingEdit({ ...productPricingEdit, freeNotesPerDay: Number(e.target.value) })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-1">Free Mocks / Mo</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={productPricingEdit.freeTestsPerMonth}
+                      onChange={e =>
+                        setProductPricingEdit({ ...productPricingEdit, freeTestsPerMonth: Number(e.target.value) })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-indigo-600 mb-1">Premium AI / Day</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={productPricingEdit.premiumAiPerDay}
+                      onChange={e =>
+                        setProductPricingEdit({ ...productPricingEdit, premiumAiPerDay: Number(e.target.value) })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-indigo-600 mb-1">Premium Notes / Day</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={productPricingEdit.premiumNotesPerDay}
+                      onChange={e =>
+                        setProductPricingEdit({ ...productPricingEdit, premiumNotesPerDay: Number(e.target.value) })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-indigo-600 mb-1">Premium Mocks / Mo</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={productPricingEdit.premiumTestsPerMonth}
+                      onChange={e =>
+                        setProductPricingEdit({ ...productPricingEdit, premiumTestsPerMonth: Number(e.target.value) })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSaveProductConfig}
+                  className="w-full py-2.5 rounded-xl font-bold text-xs bg-emerald-600 hover:bg-emerald-500 text-white shadow-md cursor-pointer"
+                >
+                  Save {selectedEditProductId.toUpperCase()} Plan & Family Discount
                 </button>
               </div>
             </div>
@@ -1098,6 +1401,214 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
           </div>
         )}
 
+        {/* TAB: SUBSCRIPTIONS & 2-MEMBER FAMILIES */}
+        {activeTab === 'subscriptions' && (
+          <div className="space-y-6">
+            {subActionMsg && (
+              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                {subActionMsg}
+              </div>
+            )}
+
+            <form
+              onSubmit={handleGrantSubscription}
+              className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3"
+            >
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Plus className="w-4 h-4 text-indigo-600" />
+                <span>Grant Product Subscription Manually</span>
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+                <input
+                  type="email"
+                  required
+                  placeholder="student@example.com"
+                  value={grantEmail}
+                  onChange={e => setGrantEmail(e.target.value)}
+                  className="sm:col-span-2 px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl"
+                />
+                <select
+                  value={grantProductId}
+                  onChange={e => setGrantProductId(e.target.value as ProductId)}
+                  className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl"
+                >
+                  <option value="upsc">UPSC</option>
+                  <option value="neet">NEET</option>
+                  <option value="jee">JEE</option>
+                  <option value="school">School</option>
+                </select>
+                <select
+                  value={grantDuration}
+                  onChange={e => setGrantDuration(e.target.value as BillingDuration)}
+                  className="px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl"
+                >
+                  <option value="monthly">Monthly</option>
+                  <option value="yearly">Yearly</option>
+                </select>
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    min="1"
+                    value={grantDays}
+                    onChange={e => setGrantDays(Number(e.target.value))}
+                    className="w-20 px-2 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl"
+                    title="Duration in days"
+                  />
+                  <button
+                    type="submit"
+                    className="flex-1 px-3 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
+                  >
+                    Grant
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Per-Product Subscriptions ({productSubscriptions.length})
+                </h4>
+                {productSubscriptions.length === 0 ? (
+                  <p className="text-xs text-slate-400">No active product subscriptions recorded yet.</p>
+                ) : (
+                  <div className="space-y-2 max-h-80 overflow-y-auto">
+                    {productSubscriptions.map(sub => (
+                      <div
+                        key={sub.id}
+                        className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 dark:text-white truncate">
+                            {sub.userKey} ·{' '}
+                            <span className="uppercase text-indigo-600 dark:text-indigo-400">
+                              {sub.productId}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {sub.status} · {sub.source} · Exp {new Date(sub.expiresAt).toLocaleDateString()}
+                          </div>
+                        </div>
+                        {sub.status === 'active' && (
+                          <button
+                            type="button"
+                            onClick={() => handleRevokeSubscription(sub.userKey, sub.productId)}
+                            className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                            title="Revoke product subscription"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Two-Member Family Plans ({families.length})
+                </h4>
+                {families.length === 0 ? (
+                  <p className="text-xs text-slate-400">No Family Plans created yet.</p>
+                ) : (
+                  <div className="space-y-2 max-h-80 overflow-y-auto">
+                    {families.map(fam => (
+                      <div
+                        key={fam.familyId}
+                        className="p-3 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800 text-xs space-y-1"
+                      >
+                        <div className="flex justify-between font-bold text-slate-900 dark:text-white">
+                          <span>{fam.familyId}</span>
+                          <span className="uppercase text-emerald-600">{fam.status}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                          Owner: {fam.ownerEmail} • Member: {fam.memberEmail || 'Open slot (1/2)'}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Products: {fam.productIds.join(', ').toUpperCase()}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB: PRODUCT ANALYTICS */}
+        {activeTab === 'analytics' && (
+          <div className="space-y-6">
+            {!analytics ? (
+              <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                Loading product analytics...
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] text-slate-500">Total Revenue (Approved)</div>
+                    <div className="text-2xl font-extrabold text-emerald-600 mt-1">
+                      ₹{analytics.totalRevenueInr}
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] text-slate-500">Active Product Subs</div>
+                    <div className="text-2xl font-extrabold text-indigo-600 mt-1">
+                      {analytics.activeDirectSubscriptions}
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] text-slate-500">Active 2-Seat Families</div>
+                    <div className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
+                      {analytics.activeFamilies}
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] text-slate-500">Pending Payment Reviews</div>
+                    <div className="text-2xl font-extrabold text-amber-600 mt-1">
+                      {analytics.pendingPayments}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {(['upsc', 'neet', 'jee', 'school'] as ProductId[]).map(pid => {
+                    const stats = analytics.perProduct[pid];
+                    return (
+                      <div
+                        key={pid}
+                        className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2 text-xs"
+                      >
+                        <div className="font-bold text-slate-900 dark:text-white">
+                          {stats?.name || pid.toUpperCase()}
+                        </div>
+                        <div className="flex justify-between text-slate-500">
+                          <span>Active Subscribers:</span>
+                          <strong className="text-slate-900 dark:text-white">{stats?.activeSubscribers ?? 0}</strong>
+                        </div>
+                        <div className="flex justify-between text-slate-500">
+                          <span>Family Seats Covered:</span>
+                          <strong className="text-emerald-600">{stats?.familyCoveredSeats ?? 0}</strong>
+                        </div>
+                        <div className="flex justify-between text-slate-500">
+                          <span>Revenue:</span>
+                          <strong className="text-indigo-600">₹{stats?.revenueInr ?? 0}</strong>
+                        </div>
+                        <div className="flex justify-between text-slate-500">
+                          <span>AI Requests Today:</span>
+                          <strong className="text-slate-900 dark:text-white">{stats?.aiRequestsToday ?? 0}</strong>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
         {/* TAB 4: AUDIT LOGS */}
         {activeTab === 'audit' && (
           <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
@@ -1207,32 +1718,67 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
                 </div>
 
                 {reviewAction === 'approve' ? (
-                  <div className="grid grid-cols-2 gap-3 pt-1">
+                  <div className="space-y-3 pt-1">
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                        Plan to Grant
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
+                        Products to Activate
                       </label>
-                      <select
-                        value={approvedPlan}
-                        onChange={e => setApprovedPlan(e.target.value as SubscriptionTier)}
-                        className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl"
-                      >
-                        <option value="plus">Scholar Plus</option>
-                        <option value="pro">Mastery Pro</option>
-                      </select>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(['upsc', 'neet', 'jee', 'school'] as ProductId[]).map(pid => {
+                          const checked = approvedProductIds.includes(pid);
+                          return (
+                            <button
+                              key={pid}
+                              type="button"
+                              onClick={() =>
+                                setApprovedProductIds(prev =>
+                                  prev.includes(pid)
+                                    ? prev.length > 1
+                                      ? prev.filter(x => x !== pid)
+                                      : prev
+                                    : [...prev, pid]
+                                )
+                              }
+                              className={`py-1.5 rounded-lg text-[11px] font-bold uppercase border cursor-pointer ${
+                                checked
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                              }`}
+                            >
+                              {pid}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                        Duration
-                      </label>
-                      <select
-                        value={approvedDuration}
-                        onChange={e => setApprovedDuration(e.target.value as BillingDuration)}
-                        className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl"
-                      >
-                        <option value="monthly">Monthly (30 Days)</option>
-                        <option value="yearly">Yearly (365 Days)</option>
-                      </select>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                          Legacy Tier Compatibility
+                        </label>
+                        <select
+                          value={approvedPlan}
+                          onChange={e => setApprovedPlan(e.target.value as SubscriptionTier)}
+                          className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl"
+                        >
+                          <option value="plus">Scholar Plus</option>
+                          <option value="pro">Mastery Pro</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                          Duration
+                        </label>
+                        <select
+                          value={approvedDuration}
+                          onChange={e => setApprovedDuration(e.target.value as BillingDuration)}
+                          className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl"
+                        >
+                          <option value="monthly">Monthly (30 Days)</option>
+                          <option value="yearly">Yearly (365 Days)</option>
+                        </select>
+                      </div>
                     </div>
                   </div>
                 ) : (

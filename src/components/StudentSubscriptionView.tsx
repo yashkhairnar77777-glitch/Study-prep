@@ -3,70 +3,76 @@ import {
   CreditCard,
   Sparkles,
   Crown,
-  Calendar,
   CheckCircle2,
   Clock,
-  AlertCircle,
   XCircle,
-  ShieldCheck,
   Tag,
   ArrowUpRight,
   RefreshCw,
-  Lock,
-  ChevronRight,
-  FileText,
   History,
+  Users,
+  Activity,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   UserProfile,
-  StudentSubscription,
   PaymentRequest,
+  PaymentOrder,
   CouponRedemption,
   PlanConfig,
   MerchantPaymentConfig,
-  SubscriptionTier,
+  ProductId,
+  ProductPlanConfig,
+  EntitlementSummary,
 } from '../types';
-import { subscriptionService, FEATURE_REQUIREMENTS } from '../lib/subscriptionService';
+import { subscriptionService } from '../lib/subscriptionService';
 import { UpiPaymentModal } from './UpiPaymentModal';
 
 interface StudentSubscriptionViewProps {
   userProfile: UserProfile;
+  activeProductId?: ProductId;
   onNavigateToPricing: () => void;
+  onNavigateToFamily?: () => void;
 }
 
 export const StudentSubscriptionView: React.FC<StudentSubscriptionViewProps> = ({
   userProfile,
+  activeProductId = 'school',
   onNavigateToPricing,
+  onNavigateToFamily,
 }) => {
-  const [subscription, setSubscription] = useState<StudentSubscription | null>(null);
-  const [planConfig, setPlanConfig] = useState<PlanConfig | null>(null);
+  const [entitlements, setEntitlements] = useState<EntitlementSummary | null>(null);
+  const [productPlans, setProductPlans] = useState<ProductPlanConfig[]>([]);
+  const [familyDiscountPercent, setFamilyDiscountPercent] = useState<number>(25);
   const [requests, setRequests] = useState<PaymentRequest[]>([]);
+  const [orders, setOrders] = useState<PaymentOrder[]>([]);
   const [redemptions, setRedemptions] = useState<CouponRedemption[]>([]);
   const [allPlans, setAllPlans] = useState<PlanConfig[]>([]);
   const [merchantConfig, setMerchantConfig] = useState<MerchantPaymentConfig | undefined>(undefined);
   const [loading, setLoading] = useState(true);
 
-  // Upgrade modal state
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
-  const [targetPlan, setTargetPlan] = useState<SubscriptionTier>('plus');
+  const [targetProductIds, setTargetProductIds] = useState<ProductId[]>([activeProductId]);
 
   const studentEmail = userProfile.email || 'student@oryqen.ai';
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const [statusRes, requestsRes, plansRes] = await Promise.all([
-        subscriptionService.getStatus(studentEmail),
+      const [entRes, requestsRes, catalogRes] = await Promise.all([
+        subscriptionService.getEntitlements(studentEmail, activeProductId),
         subscriptionService.getMyRequests(studentEmail),
-        subscriptionService.getPlans(),
+        subscriptionService.getBillingCatalog(),
       ]);
 
-      setSubscription(statusRes.subscription);
-      setPlanConfig(statusRes.planConfig);
-      setMerchantConfig(statusRes.merchantConfig);
+      setEntitlements(entRes.entitlements);
       setRequests(requestsRes.requests);
+      setOrders(requestsRes.orders || []);
       setRedemptions(requestsRes.redemptions);
-      if (plansRes.plans) setAllPlans(plansRes.plans);
+      setAllPlans(catalogRes.legacyPlans || []);
+      setProductPlans(catalogRes.products || []);
+      setFamilyDiscountPercent(catalogRes.familyDiscountPercent ?? 25);
+      setMerchantConfig(catalogRes.merchantConfig as MerchantPaymentConfig);
     } catch (err) {
       console.warn('Failed to load subscription dashboard data:', err);
     } finally {
@@ -75,23 +81,18 @@ export const StudentSubscriptionView: React.FC<StudentSubscriptionViewProps> = (
   };
 
   useEffect(() => {
-    loadData();
-  }, [studentEmail]);
+    void loadData();
+  }, [studentEmail, activeProductId]);
 
-  const currentPlan = subscription?.plan || 'free';
-  const isFree = currentPlan === 'free';
-  const isPlus = currentPlan === 'plus';
-  const isPro = currentPlan === 'pro';
+  const activeEntitlement = entitlements?.products?.[activeProductId];
+  const family = entitlements?.family || null;
 
-  // Format expiry
   const formatExpiry = (expiresAt?: number) => {
     if (!expiresAt || expiresAt === 0) return 'Lifetime (Free Forever)';
     const date = new Date(expiresAt);
-    const now = Date.now();
-    const diffDays = Math.ceil((expiresAt - now) / (1000 * 60 * 60 * 24));
-
+    const diffDays = Math.ceil((expiresAt - Date.now()) / (1000 * 60 * 60 * 24));
     if (diffDays <= 0) return 'Expired';
-    return `${date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })} (${diffDays} days remaining)`;
+    return `${date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })} (${diffDays}d left)`;
   };
 
   const formatTimestamp = (ts: number) => {
@@ -104,6 +105,41 @@ export const StudentSubscriptionView: React.FC<StudentSubscriptionViewProps> = (
     });
   };
 
+  const usageMeters = activeEntitlement
+    ? [
+        {
+          label: 'AI Tutor / Solver Queries Today',
+          used: activeEntitlement.usage.aiRequestsToday,
+          limit: activeEntitlement.limits.aiRequestsPerDay,
+        },
+        {
+          label: 'Notes Generations Today',
+          used: activeEntitlement.usage.notesToday,
+          limit: activeEntitlement.limits.notesGenerationsPerDay,
+        },
+        {
+          label: 'Flashcards Generations Today',
+          used: activeEntitlement.usage.flashcardsToday,
+          limit: activeEntitlement.limits.flashcardsGenerationsPerDay,
+        },
+        {
+          label: 'Mock Tests This Month',
+          used: activeEntitlement.usage.testsThisMonth,
+          limit: activeEntitlement.limits.testsGenerationsPerMonth,
+        },
+        {
+          label: 'Answer Evaluations Today',
+          used: activeEntitlement.usage.answerEvaluationsToday,
+          limit: activeEntitlement.limits.answerEvaluationsPerDay,
+        },
+        {
+          label: 'File & Photo Uploads Today',
+          used: activeEntitlement.usage.fileUploadsToday,
+          limit: activeEntitlement.limits.fileUploadsPerDay,
+        },
+      ]
+    : [];
+
   return (
     <div className="h-full overflow-y-auto p-4 sm:p-6 md:p-8">
       <div className="max-w-5xl mx-auto space-y-8 pb-16">
@@ -112,18 +148,19 @@ export const StudentSubscriptionView: React.FC<StudentSubscriptionViewProps> = (
           <div>
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/70 border border-indigo-200 dark:border-indigo-800">
               <CreditCard className="w-3.5 h-3.5" />
-              <span>Subscription & Billing Center</span>
+              <span>Entitlements, Usage & Billing Center</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white mt-2">
-              My Subscription
+              My Subscription & Quotas
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-              Manage your active tier, view verified payment history, and unlock advanced study features.
+              Account: <strong className="text-slate-800 dark:text-slate-200">{studentEmail}</strong>
             </p>
           </div>
 
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={loadData}
               disabled={loading}
               className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
@@ -132,255 +169,193 @@ export const StudentSubscriptionView: React.FC<StudentSubscriptionViewProps> = (
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
             <button
+              type="button"
               onClick={onNavigateToPricing}
               className="px-4 py-2.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-md transition-all active:scale-95 cursor-pointer flex items-center gap-1.5"
             >
-              <span>Compare All Plans</span>
+              <span>Compare Product Plans</span>
               <ArrowUpRight className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Current Plan Card */}
-        <div
-          className={`relative overflow-hidden rounded-3xl p-6 sm:p-8 border shadow-lg ${
-            isPro
-              ? 'border-amber-300 dark:border-amber-700/60 bg-gradient-to-br from-amber-500/10 via-purple-500/5 to-slate-900 dark:from-amber-950/40 dark:via-purple-950/30 dark:to-slate-950'
-              : isPlus
-              ? 'border-indigo-300 dark:border-indigo-700/60 bg-gradient-to-br from-indigo-500/10 via-blue-500/5 to-slate-900 dark:from-indigo-950/40 dark:via-blue-950/30 dark:to-slate-950'
-              : 'border-slate-200 dark:border-slate-800 bg-gradient-to-br from-slate-100/80 via-white to-slate-50 dark:from-slate-900 dark:via-slate-900 dark:to-slate-950'
-          }`}
-        >
-          <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
-            <div className="space-y-3">
-              <div className="flex items-center gap-3">
+        {/* Active Entitlements Across All 4 Products */}
+        <div className="space-y-3">
+          <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <Crown className="w-5 h-5 text-amber-500" />
+            <span>Your 4 ORYQEN Product Entitlements</span>
+          </h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {(['upsc', 'neet', 'jee', 'school'] as ProductId[]).map(pid => {
+              const ent = entitlements?.products?.[pid];
+              const isPremium = ent?.tier === 'premium' && ent?.status === 'active';
+              const isGoalActive = pid === activeProductId;
+
+              return (
                 <div
-                  className={`w-12 h-12 rounded-2xl flex items-center justify-center text-white shadow-md ${
-                    isPro
-                      ? 'bg-gradient-to-tr from-amber-500 to-rose-500 shadow-amber-500/30'
-                      : isPlus
-                      ? 'bg-gradient-to-tr from-indigo-600 to-blue-500 shadow-indigo-500/30'
-                      : 'bg-slate-700 shadow-slate-500/20'
+                  key={pid}
+                  className={`p-4 rounded-2xl border flex flex-col justify-between space-y-3 ${
+                    isGoalActive
+                      ? 'border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/20'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
                   }`}
                 >
-                  {isPro ? (
-                    <Crown className="w-6 h-6" />
-                  ) : isPlus ? (
-                    <Sparkles className="w-6 h-6" />
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                        {ent?.productName || pid.toUpperCase()}
+                      </span>
+                      <span
+                        className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full ${
+                          isPremium
+                            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {isPremium ? 'Premium' : 'Free'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Source:{' '}
+                      <strong className="capitalize text-slate-700 dark:text-slate-300">
+                        {(ent?.source || 'free_tier').replace('_', ' ')}
+                      </strong>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Expiry: <strong>{formatExpiry(ent?.expiresAt)}</strong>
+                    </div>
+                  </div>
+
+                  {!isPremium ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTargetProductIds([pid]);
+                        setCheckoutModalOpen(true);
+                      }}
+                      className="w-full py-2 rounded-xl text-[11px] font-bold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
+                    >
+                      Upgrade {pid.toUpperCase()}
+                    </button>
                   ) : (
-                    <FileText className="w-6 h-6" />
+                    <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>{ent?.limits.aiRequestsPerDay} AI reqs / day active</span>
+                    </div>
                   )}
                 </div>
-
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white capitalize">
-                      {planConfig?.name || `${currentPlan} Learner`}
-                    </h2>
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${
-                        subscription?.status === 'active'
-                          ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
-                          : subscription?.status === 'expired'
-                          ? 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300 border border-rose-300 dark:border-rose-700'
-                          : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700'
-                      }`}
-                    >
-                      {subscription?.status || 'active'}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Account: <strong className="text-slate-700 dark:text-slate-300">{studentEmail}</strong>
-                  </p>
-                </div>
-              </div>
-
-              {/* Activation & Expiry Row */}
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-2 text-xs text-slate-600 dark:text-slate-300">
-                <div className="flex items-center gap-1.5">
-                  <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                  <span>
-                    Activated: <strong>{subscription?.activatedAt ? new Date(subscription.activatedAt).toLocaleDateString() : 'Active'}</strong>
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-slate-400" />
-                  <span>
-                    Expiry: <strong className="text-indigo-600 dark:text-indigo-400">{formatExpiry(subscription?.expiresAt)}</strong>
-                  </span>
-                </div>
-
-                {subscription?.source && (
-                  <div className="flex items-center gap-1.5">
-                    <Tag className="w-3.5 h-3.5 text-slate-400" />
-                    <span>
-                      Granted via: <strong className="capitalize">{subscription.source.replace('_', ' ')}</strong>
-                    </span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Upgrade CTA button */}
-            <div className="flex flex-col sm:flex-row gap-3 w-full lg:w-auto">
-              {!isPro && (
-                <button
-                  onClick={() => {
-                    setTargetPlan(isPlus ? 'pro' : 'plus');
-                    setCheckoutModalOpen(true);
-                  }}
-                  className={`py-3 px-5 rounded-2xl font-bold text-xs text-white shadow-md transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-2 ${
-                    isPlus
-                      ? 'bg-gradient-to-r from-amber-600 to-rose-600 hover:from-amber-500 hover:to-rose-500 shadow-amber-500/20'
-                      : 'bg-indigo-600 hover:bg-indigo-500 shadow-indigo-500/20'
-                  }`}
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>Upgrade to {isPlus ? 'Mastery Pro' : 'Scholar Plus'}</span>
-                </button>
-              )}
-
-              {isPro && (
-                <button
-                  onClick={() => {
-                    setTargetPlan('pro');
-                    setCheckoutModalOpen(true);
-                  }}
-                  className="py-3 px-5 rounded-2xl font-bold text-xs bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-900 shadow-md transition-all active:scale-95 cursor-pointer"
-                >
-                  Extend Subscription
-                </button>
-              )}
-            </div>
+              );
+            })}
           </div>
         </div>
 
-        {/* Feature Access Grid: Available vs Locked */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {/* Unlocked Features */}
+        {/* Live Usage Meters for Active Goal Product */}
+        {activeEntitlement && (
           <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <CheckCircle2 className="w-5 h-5 text-emerald-500" />
-                <span>Unlocked on Your Plan</span>
-              </h3>
-              <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800">
-                Active
-              </span>
-            </div>
-
-            <div className="space-y-3">
-              {Object.entries(FEATURE_REQUIREMENTS)
-                .filter(([_, info]) => {
-                  if (currentPlan === 'pro') return true;
-                  if (currentPlan === 'plus') return info.requiredTier !== 'pro';
-                  return info.requiredTier === 'free';
-                })
-                .map(([key, info]) => (
-                  <div key={key} className="flex items-start gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/40">
-                    <div className="w-5 h-5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold text-slate-900 dark:text-white">
-                        {info.name}
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {info.description}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-            </div>
-          </div>
-
-          {/* Locked Features (Rule 2: Don't hide locked features, explain what they do & show upgrade button) */}
-          <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Lock className="w-5 h-5 text-amber-500" />
-                <span>Locked Features</span>
-              </h3>
-              <span className="text-[11px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-full">
-                Upgrade Required
-              </span>
-            </div>
-
-            {currentPlan === 'pro' ? (
-              <div className="p-6 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800 text-center space-y-2">
-                <Crown className="w-8 h-8 text-amber-500 mx-auto" />
-                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                  You Have Full Mastery Pro Access!
-                </h4>
-                <p className="text-xs text-slate-600 dark:text-slate-300">
-                  Every feature and high-capacity tool is unlocked for your account.
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Activity className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                  <span>Live Usage Counters — {activeEntitlement.productName}</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Server-enforced fair-usage counters isolated to your personal account.
                 </p>
               </div>
-            ) : (
-              <div className="space-y-3">
-                {Object.entries(FEATURE_REQUIREMENTS)
-                  .filter(([_, info]) => {
-                    if (currentPlan === 'free') return info.requiredTier !== 'free';
-                    if (currentPlan === 'plus') return info.requiredTier === 'pro';
-                    return false;
-                  })
-                  .map(([key, info]) => (
-                    <div
-                      key={key}
-                      className="flex items-start justify-between gap-3 p-3 rounded-2xl bg-slate-50/70 dark:bg-slate-800/30 border border-slate-200/50 dark:border-slate-800"
-                    >
-                      <div className="flex items-start gap-2.5">
-                        <Lock className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
-                        <div>
-                          <div className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                            <span>{info.name}</span>
-                            <span className={`text-[9px] font-extrabold uppercase px-1.5 py-0.2 rounded-md ${
-                              info.requiredTier === 'pro'
-                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                                : 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300'
-                            }`}>
-                              Requires {info.requiredTier}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {info.description}
-                          </div>
-                        </div>
-                      </div>
+              <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                {activeEntitlement.tier.toUpperCase()} TIER
+              </span>
+            </div>
 
-                      <button
-                        onClick={() => {
-                          setTargetPlan(info.requiredTier);
-                          setCheckoutModalOpen(true);
-                        }}
-                        className="shrink-0 px-2.5 py-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {usageMeters.map(meter => {
+                const pct =
+                  meter.limit > 0
+                    ? Math.min(100, Math.round((meter.used / meter.limit) * 100))
+                    : 0;
+                const nearCap = pct >= 85;
+                return (
+                  <div
+                    key={meter.label}
+                    className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/60 space-y-2"
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">
+                        {meter.label}
+                      </span>
+                      <span
+                        className={`font-mono font-bold ${
+                          nearCap ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'
+                        }`}
                       >
-                        Unlock →
-                      </button>
+                        {meter.used} / {meter.limit}
+                      </span>
                     </div>
-                  ))}
-              </div>
-            )}
+                    <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          nearCap ? 'bg-rose-500' : 'bg-indigo-600'
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
+        )}
+
+        {/* Two-Member Family Plan Status Banner */}
+        <div className="p-6 rounded-3xl bg-gradient-to-r from-emerald-50 to-indigo-50 dark:from-emerald-950/30 dark:to-indigo-950/30 border border-emerald-200 dark:border-emerald-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900 dark:text-white">
+              <Users className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+              <span>Two-Member Family Plan</span>
+              {family && (
+                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                  {family.memberEmail ? '2 / 2 Seats Active' : '1 / 2 Seats Used'}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {family
+                ? `Covered Products: ${family.productIds.map(p => p.toUpperCase()).join(', ')} • Owner: ${family.ownerEmail}${
+                    family.memberEmail ? ` • Member: ${family.memberEmail}` : ' (1 open invite slot)'
+                  }`
+                : 'No active 2-member Family Plan yet. Bundle any products for 2 accounts at 25% savings while keeping study history strictly private.'}
+            </p>
+          </div>
+
+          {onNavigateToFamily && (
+            <button
+              type="button"
+              onClick={onNavigateToFamily}
+              className="shrink-0 px-4 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm cursor-pointer"
+            >
+              Manage Family Plan
+            </button>
+          )}
         </div>
 
-        {/* Payment History Table (Rule 5 & 10) */}
+        {/* Server Orders + UPI Payment History */}
         <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
           <div className="flex items-center justify-between">
             <div className="space-y-0.5">
               <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <History className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                <span>UPI Payment Requests & History</span>
+                <span>UPI Payment Requests & Server Orders</span>
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Independent bank verification tracking with 12-digit UTR references.
+                Server-locked order records ({orders.length}) and bank UTR verification requests ({requests.length}).
               </p>
             </div>
 
             <button
+              type="button"
               onClick={() => {
-                setTargetPlan('plus');
+                setTargetProductIds([activeProductId]);
                 setCheckoutModalOpen(true);
               }}
               className="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
@@ -395,17 +370,14 @@ export const StudentSubscriptionView: React.FC<StudentSubscriptionViewProps> = (
               <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
                 No payment requests submitted yet.
               </p>
-              <p className="text-[11px] text-slate-400">
-                When you submit a UPI payment, its real-time verification progress will appear here.
-              </p>
             </div>
           ) : (
             <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
-                    <th className="p-3 font-bold text-slate-600 dark:text-slate-400">Request ID</th>
-                    <th className="p-3 font-bold text-slate-600 dark:text-slate-400">Plan & Duration</th>
+                    <th className="p-3 font-bold text-slate-600 dark:text-slate-400">Request / Order ID</th>
+                    <th className="p-3 font-bold text-slate-600 dark:text-slate-400">Products</th>
                     <th className="p-3 font-bold text-slate-600 dark:text-slate-400">Amount</th>
                     <th className="p-3 font-bold text-slate-600 dark:text-slate-400">UTR / Ref</th>
                     <th className="p-3 font-bold text-slate-600 dark:text-slate-400">Submitted At</th>
@@ -415,14 +387,24 @@ export const StudentSubscriptionView: React.FC<StudentSubscriptionViewProps> = (
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {requests.map(req => (
                     <tr key={req.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/20">
-                      <td className="p-3 font-mono font-bold text-slate-900 dark:text-white">
-                        {req.id}
+                      <td className="p-3">
+                        <div className="font-mono font-bold text-slate-900 dark:text-white">
+                          {req.id}
+                        </div>
+                        {req.orderId && (
+                          <div className="font-mono text-[10px] text-slate-400">{req.orderId}</div>
+                        )}
                       </td>
                       <td className="p-3">
                         <span className="font-bold text-indigo-600 dark:text-indigo-400 uppercase">
-                          {req.approvedPlan || req.plan}
+                          {(req.approvedProductIds || req.productIds || [req.approvedPlan || req.plan]).join(', ')}
                         </span>{' '}
                         <span className="text-slate-400 capitalize">({req.duration})</span>
+                        {req.isFamilyBundle && (
+                          <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                            2-Seat Family
+                          </span>
+                        )}
                       </td>
                       <td className="p-3 font-semibold text-slate-900 dark:text-white">
                         ₹{req.amount}
@@ -430,9 +412,7 @@ export const StudentSubscriptionView: React.FC<StudentSubscriptionViewProps> = (
                       <td className="p-3 font-mono text-slate-600 dark:text-slate-300">
                         {req.utrNumber}
                       </td>
-                      <td className="p-3 text-slate-500">
-                        {formatTimestamp(req.submittedAt)}
-                      </td>
+                      <td className="p-3 text-slate-500">{formatTimestamp(req.submittedAt)}</td>
                       <td className="p-3">
                         <span
                           className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
@@ -440,7 +420,7 @@ export const StudentSubscriptionView: React.FC<StudentSubscriptionViewProps> = (
                               ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
                               : req.status === 'rejected'
                               ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
-                              : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 animate-pulse'
+                              : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
                           }`}
                         >
                           {req.status === 'approved' && <CheckCircle2 className="w-3 h-3" />}
@@ -487,6 +467,11 @@ export const StudentSubscriptionView: React.FC<StudentSubscriptionViewProps> = (
             </div>
           </div>
         )}
+
+        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+          <span>Every AI request checks your server-side entitlement and daily quota in real time.</span>
+        </div>
       </div>
 
       {/* UPI Checkout Modal */}
@@ -494,11 +479,14 @@ export const StudentSubscriptionView: React.FC<StudentSubscriptionViewProps> = (
         isOpen={checkoutModalOpen}
         onClose={() => setCheckoutModalOpen(false)}
         userProfile={userProfile}
-        initialPlan={targetPlan}
+        initialPlan="pro"
         plans={allPlans}
+        productPlans={productPlans}
+        initialProductIds={targetProductIds}
+        familyDiscountPercent={familyDiscountPercent}
         merchantConfig={merchantConfig}
         onSuccess={() => {
-          loadData();
+          void loadData();
         }}
         onNavigateToMySubscription={loadData}
       />

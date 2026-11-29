@@ -1,5 +1,4 @@
 import {
-  ChatMessage,
   GradeLevel,
   SubjectCategory,
   ExplanationStyle,
@@ -10,7 +9,10 @@ import {
   OralTestEvaluation,
   AiStudySchedule,
   StudyScheduleRequestPayload,
+  ProductId,
 } from '../types';
+import { getFirebaseIdToken } from './firebaseAuth';
+import { getProductIdFromProfile } from './goalManager';
 
 export interface ChatResponseData {
   content: string;
@@ -18,6 +20,51 @@ export interface ChatResponseData {
   modelUsed: string;
   fallbackOccurred?: boolean;
   fallbackDetails?: string;
+}
+
+function resolveLocalIdentity(explicitEmail?: string, explicitProductId?: ProductId): {
+  email?: string;
+  productId: ProductId;
+} {
+  try {
+    const raw = localStorage.getItem('oryqen_profile_v1');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        email: explicitEmail || parsed?.email,
+        productId: explicitProductId || getProductIdFromProfile(parsed),
+      };
+    }
+  } catch {}
+  return { email: explicitEmail, productId: explicitProductId || 'school' };
+}
+
+async function buildApiHeaders(
+  explicitEmail?: string,
+  explicitProductId?: ProductId
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const identity = resolveLocalIdentity(explicitEmail, explicitProductId);
+  headers['x-product-id'] = identity.productId;
+  if (identity.email) {
+    headers['x-student-email'] = identity.email;
+  }
+  const token = await getFirebaseIdToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+async function parseApiError(res: Response, json: any, fallbackMessage: string): Promise<Error> {
+  if (res.status === 429 && json?.code === 'USAGE_LIMIT_REACHED') {
+    const metricLabel = json?.metric || 'daily usage';
+    return new Error(json?.error || `Daily ${metricLabel} limit reached. Upgrade this product plan to continue.`);
+  }
+  if (res.status === 403 && json?.code === 'FEATURE_LOCKED') {
+    return new Error(json?.error || 'This feature requires an active product subscription.');
+  }
+  return new Error(json?.error || fallbackMessage);
 }
 
 export const api = {
@@ -44,16 +91,18 @@ export const api = {
     language: string;
     explanationDepth: ExplanationStyle;
     preferredProvider?: 'auto' | 'groq' | 'openrouter' | 'gemini';
+    productId?: ProductId;
   }): Promise<ChatResponseData> {
+    const headers = await buildApiHeaders(undefined, params.productId);
     const res = await fetch('/api/chat', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      headers,
+      body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
     const json = await res.json();
     if (!res.ok || !json.success) {
-      throw new Error(json.error || `Server responded with status ${res.status}`);
+      throw await parseApiError(res, json, `Server responded with status ${res.status}`);
     }
 
     return json.data;
@@ -66,16 +115,18 @@ export const api = {
     grade: GradeLevel;
     subject: SubjectCategory;
     preferredProvider?: 'auto' | 'groq' | 'openrouter' | 'gemini';
+    productId?: ProductId;
   }): Promise<ChatResponseData> {
+    const headers = await buildApiHeaders(undefined, params.productId);
     const res = await fetch('/api/solve-photo', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      headers,
+      body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
     const json = await res.json();
     if (!res.ok || !json.success) {
-      throw new Error(json.error || `Photo solver failed with status ${res.status}`);
+      throw await parseApiError(res, json, `Photo solver failed with status ${res.status}`);
     }
 
     return json.data;
@@ -91,16 +142,18 @@ export const api = {
     totalMarks: number;
     durationMinutes: number;
     specialInstructions?: string;
+    productId?: ProductId;
   }): Promise<ExamPaper> {
+    const headers = await buildApiHeaders(undefined, params.productId);
     const res = await fetch('/api/generate-exam', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      headers,
+      body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
     const json = await res.json();
     if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Exam paper generation failed.');
+      throw await parseApiError(res, json, 'Exam paper generation failed.');
     }
 
     return json.data;
@@ -112,6 +165,7 @@ export const api = {
     modelSolution: string;
     maxMarks: number;
     grade: GradeLevel;
+    productId?: ProductId;
   }): Promise<{
     awardedMarks: number;
     maxMarks: number;
@@ -120,15 +174,16 @@ export const api = {
     missingPoints: string[];
     improvementTip: string;
   }> {
+    const headers = await buildApiHeaders(undefined, params.productId);
     const res = await fetch('/api/evaluate-answer', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      headers,
+      body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
     const json = await res.json();
     if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to evaluate answer.');
+      throw await parseApiError(res, json, 'Failed to evaluate answer.');
     }
 
     return json.data;
@@ -140,31 +195,34 @@ export const api = {
     question: string;
     grade: GradeLevel;
     subject: SubjectCategory;
+    productId?: ProductId;
   }): Promise<ChatResponseData> {
+    const headers = await buildApiHeaders(undefined, params.productId);
     const res = await fetch('/api/analyze-doc', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      headers,
+      body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
     const json = await res.json();
     if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Document analysis failed.');
+      throw await parseApiError(res, json, 'Document analysis failed.');
     }
 
     return json.data;
   },
 
   async generateStudyPack(params: StudyGeneratorPayload): Promise<GeneratedStudyPack> {
+    const headers = await buildApiHeaders();
     const res = await fetch('/api/study-generator/generate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      headers,
+      body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
     const json = await res.json();
     if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to generate study pack.');
+      throw await parseApiError(res, json, 'Failed to generate study pack.');
     }
 
     return json.data;
@@ -178,31 +236,22 @@ export const api = {
     grade?: string;
     subject?: string;
     studentEmail?: string;
+    productId?: ProductId;
   }): Promise<OralTestEvaluation> {
-    let resolvedEmail = params.studentEmail;
-    if (!resolvedEmail) {
-      try {
-        const stored = localStorage.getItem('oryqen_profile_v1');
-        if (stored) {
-          resolvedEmail = JSON.parse(stored)?.email;
-        }
-      } catch {}
-    }
-
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (resolvedEmail) {
-      headers['x-student-email'] = resolvedEmail;
-    }
-
+    const headers = await buildApiHeaders(params.studentEmail, params.productId);
     const res = await fetch('/api/evaluate-oral-answer', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ ...params, studentEmail: resolvedEmail }),
+      body: JSON.stringify({
+        ...params,
+        studentEmail: headers['x-student-email'],
+        productId: headers['x-product-id'],
+      }),
     });
 
     const json = await res.json();
     if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Oral assessment failed.');
+      throw await parseApiError(res, json, 'Oral assessment failed.');
     }
 
     return json.data;
@@ -212,34 +261,36 @@ export const api = {
     imageBase64: string;
     mimeType?: string;
     pageNumber?: number;
+    productId?: ProductId;
   }): Promise<{ text: string; providerUsed: string }> {
+    const headers = await buildApiHeaders(undefined, params.productId);
     const res = await fetch('/api/study-generator/ocr', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      headers,
+      body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
     const json = await res.json();
     if (!res.ok || !json.success) {
-      throw new Error(json.error || 'OCR image processing failed.');
+      throw await parseApiError(res, json, 'OCR image processing failed.');
     }
 
     return { text: json.text, providerUsed: json.providerUsed };
   },
 
   async generateStudySchedule(params: StudyScheduleRequestPayload): Promise<AiStudySchedule> {
+    const headers = await buildApiHeaders();
     const res = await fetch('/api/generate-study-schedule', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
+      headers,
+      body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
     const json = await res.json();
     if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to generate AI study schedule.');
+      throw await parseApiError(res, json, 'Failed to generate AI study schedule.');
     }
 
     return json.data;
   },
 };
-

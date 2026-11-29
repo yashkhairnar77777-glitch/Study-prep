@@ -6,16 +6,28 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && !(id in ['.', '..']);
     }
 
-    // User profiles & study data
+    function isOwner(userId) {
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // Strict per-account student workspace isolation.
+    // Family Plan members always retain separate Firebase UIDs and can never read each other's /users/{uid} documents.
     match /users/{userId} {
-      allow read, write: if isOwner(userId);
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && request.resource.data is map
+        && request.resource.data.keys().size() <= 30;
+      allow delete: if isOwner(userId);
 
       match /{allSubcollections=**} {
-        allow read, write: if isOwner(userId);
+        allow read: if isOwner(userId);
+        allow write: if isOwner(userId)
+          && request.resource.data is map
+          && request.resource.data.keys().size() <= 30;
       }
     }
   }

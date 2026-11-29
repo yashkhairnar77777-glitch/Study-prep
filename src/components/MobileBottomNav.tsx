@@ -6,6 +6,7 @@ import {
   Award,
   Clock,
   Target,
+  Landmark,
 } from 'lucide-react';
 import { AppView, GoalConfig } from '../types';
 import { usePomodoro } from '../contexts/PomodoroContext';
@@ -32,7 +33,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   const navItems = [
     { id: 'dashboard' as const, label: 'Home', icon: LayoutDashboard },
     { id: 'syllabus' as const, label: 'Syllabus', icon: Target },
-    showNcertHub
+    goalConfig.kind === 'upsc'
+      ? { id: 'upsc_hub' as const, label: 'UPSC Hub', icon: Landmark }
+      : showNcertHub
       ? { id: 'ncert_hub' as const, label: 'NCERT', icon: BookOpen }
       : { id: 'exam' as const, label: 'Mocks', icon: Award },
     { id: 'chat' as const, label: 'Tutor', icon: MessageSquare },

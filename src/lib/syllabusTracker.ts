@@ -57,6 +57,9 @@ export interface SyllabusSummary {
   isAvailable: boolean;
   unavailableReason?: string;
   availableClassesForBoard: string[];
+  academicYearVerified: boolean;
+  verifiedAcademicYears: string[];
+  versionWarning?: string;
   totalTopics: number;
   completedTopics: number;
   remainingTopics: number;
@@ -133,11 +136,26 @@ export function computeSyllabusSummary(
 ): SyllabusSummary {
   const resolved = resolveSyllabusForGoal(config);
 
+  const verifiedAcademicYears = resolved.boardInfo?.academicYears || [];
+  const selectedYearNorm = (config.targetExamYear || config.academicYear || '').replace(/[–—-]/g, '-').trim();
+  const academicYearVerified =
+    verifiedAcademicYears.length === 0 ||
+    verifiedAcademicYears.some(y => {
+      const yn = y.replace(/[–—-]/g, '-').trim();
+      return yn === selectedYearNorm || (selectedYearNorm && yn.includes(selectedYearNorm));
+    });
+  const versionWarning = !academicYearVerified
+    ? `Selected cycle (${config.targetExamYear || config.academicYear}) extends beyond the currently verified repository editions (${verifiedAcademicYears.join(', ')}). Topics remain aligned with the latest official syllabus; review annual board/NTA updates or upload your latest syllabus PDF.`
+    : undefined;
+
   if (!resolved.isAvailable) {
     return {
       isAvailable: false,
       unavailableReason: resolved.unavailableReason,
       availableClassesForBoard: resolved.availableClassesForBoard,
+      academicYearVerified,
+      verifiedAcademicYears,
+      versionWarning,
       totalTopics: 0,
       completedTopics: 0,
       remainingTopics: 0,
@@ -283,6 +301,9 @@ export function computeSyllabusSummary(
   return {
     isAvailable: true,
     availableClassesForBoard: resolved.availableClassesForBoard,
+    academicYearVerified,
+    verifiedAcademicYears,
+    versionWarning,
     totalTopics,
     completedTopics,
     remainingTopics,

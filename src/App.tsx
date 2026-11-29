@@ -36,11 +36,14 @@ import { NotificationModal } from './components/NotificationModal';
 import { NotificationToast } from './components/NotificationToast';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { NcertQuickGeneratorModal, QuickGeneratorMode } from './components/NcertQuickGeneratorModal';
+import { UpscWorkspaceView } from './components/UpscWorkspaceView';
+import { FamilyPlanView } from './components/FamilyPlanView';
 import { storage } from './lib/storage';
 import { api } from './lib/api';
 import {
   buildGoalConfigFromProfile,
   createGoalWelcomeConversation,
+  getProductIdFromGoal,
   saveGoalIntoRegistry,
   switchGoalWithPreservation,
 } from './lib/goalManager';
@@ -65,6 +68,7 @@ import {
   TopicStatus,
   GoalSnapshot,
   GoalConfig,
+  EntitlementSummary,
 } from './types';
 import { subscriptionService } from './lib/subscriptionService';
 
@@ -115,11 +119,17 @@ export default function App() {
   const [pendingChatPrompt, setPendingChatPrompt] = useState<string | null>(null);
   const [isOpenNcertModal, setIsOpenNcertModal] = useState<boolean>(false);
   const [ncertModalMode, setNcertModalMode] = useState<QuickGeneratorMode>('flashcards');
+  const [entitlements, setEntitlements] = useState<EntitlementSummary | null>(null);
 
   const activeGoalConfig = React.useMemo(
     () => buildGoalConfigFromProfile(profile),
     [profile]
   );
+  const activeProductId = React.useMemo(
+    () => getProductIdFromGoal(activeGoalConfig),
+    [activeGoalConfig]
+  );
+  const activeEntitlement = entitlements?.products?.[activeProductId] || null;
 
   const handleOpenNcertGenerator = (mode: QuickGeneratorMode = 'flashcards') => {
     setNcertModalMode(mode);
@@ -347,7 +357,31 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [profile, notes, flashcards, mockTests, tasks, conversations, topicProgress, savedGoals]);
 
-  // Real-time synchronization of subscription tier from coupons and admin approvals
+  // Sync subscription tier & per-product entitlements with server (with exponential backoff retry)
+  const refreshEntitlements = React.useCallback(async () => {
+    const email = profile.email || 'student@oryqen.ai';
+    try {
+      const res = await subscriptionService.getStatus(email, activeProductId);
+      if (res?.entitlements) {
+        setEntitlements(res.entitlements);
+      }
+      if (res?.subscription) {
+        const serverPlan: SubscriptionTier =
+          res.subscription.status === 'active' && res.subscription.plan
+            ? res.subscription.plan
+            : 'free';
+        setProfile(prev => {
+          if (prev.subscriptionTier === serverPlan) return prev;
+          const updated: UserProfile = { ...prev, subscriptionTier: serverPlan };
+          storage.saveProfile(updated);
+          return updated;
+        });
+      }
+    } catch {
+      // Background backoff handles transient failures
+    }
+  }, [profile.email, activeProductId]);
+
   useEffect(() => {
     const handleSubUpdate = (e: Event) => {
       const custom = e as CustomEvent<{ plan?: SubscriptionTier }>;
@@ -360,12 +394,12 @@ export default function App() {
       } else {
         setProfile(storage.getProfile());
       }
+      void refreshEntitlements();
     };
     window.addEventListener('oryqen:subscription_updated', handleSubUpdate);
     return () => window.removeEventListener('oryqen:subscription_updated', handleSubUpdate);
-  }, []);
+  }, [refreshEntitlements]);
 
-  // Sync subscription tier with server on mount or when email changes (with exponential backoff retry)
   useEffect(() => {
     let isCancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -378,22 +412,28 @@ export default function App() {
       if (isCancelled) return;
 
       try {
-        const res = await subscriptionService.getStatus(email);
-        if (isCancelled || !res?.subscription) return;
+        const res = await subscriptionService.getStatus(email, activeProductId);
+        if (isCancelled || !res) return;
 
-        const serverPlan: SubscriptionTier =
-          res.subscription.status === 'active' && res.subscription.plan
-            ? res.subscription.plan
-            : 'free';
+        if (res.entitlements) {
+          setEntitlements(res.entitlements);
+        }
 
-        setProfile(prev => {
-          if (prev.subscriptionTier === serverPlan) {
-            return prev;
-          }
-          const updated: UserProfile = { ...prev, subscriptionTier: serverPlan };
-          storage.saveProfile(updated);
-          return updated;
-        });
+        if (res.subscription) {
+          const serverPlan: SubscriptionTier =
+            res.subscription.status === 'active' && res.subscription.plan
+              ? res.subscription.plan
+              : 'free';
+
+          setProfile(prev => {
+            if (prev.subscriptionTier === serverPlan) {
+              return prev;
+            }
+            const updated: UserProfile = { ...prev, subscriptionTier: serverPlan };
+            storage.saveProfile(updated);
+            return updated;
+          });
+        }
       } catch (err) {
         if (isCancelled) return;
 
@@ -420,7 +460,7 @@ export default function App() {
         clearTimeout(retryTimer);
       }
     };
-  }, [profile.email]);
+  }, [profile.email, activeProductId]);
 
   const handleLogout = async () => {
     try {
@@ -596,6 +636,7 @@ export default function App() {
         profile={profile}
         goalConfig={activeGoalConfig}
         savedGoalsCount={Object.keys(savedGoals).length}
+        activeEntitlement={activeEntitlement}
         onOpenGoalSwitcher={() => setIsOpenGoalSwitcher(true)}
         isOpenMobile={isOpenMobileMenu}
         onCloseMobile={() => setIsOpenMobileMenu(false)}
@@ -729,6 +770,7 @@ export default function App() {
                   tasks={tasks}
                   onToggleTask={handleToggleTask}
                   providerStatus={providerStatus}
+                  activeEntitlement={activeEntitlement}
                   onNavigate={setCurrentView}
                   onSelectConversation={id => {
                     setActiveConvoId(id);
@@ -785,19 +827,63 @@ export default function App() {
                 />
               )}
 
+              {currentView === 'upsc_hub' && (
+                <UpscWorkspaceView
+                  profile={profile}
+                  goalConfig={activeGoalConfig}
+                  onUpdateOptionalSubject={optionalSubject => {
+                    const updatedProfile: UserProfile = {
+                      ...profile,
+                      upscOptionalSubject: optionalSubject,
+                    };
+                    setProfile(updatedProfile);
+                    storage.saveProfile(updatedProfile);
+                    const updatedRegistry = saveGoalIntoRegistry(savedGoals, updatedProfile, {
+                      topicProgress,
+                      notes,
+                      flashcards,
+                      mockTests,
+                      tasks,
+                      conversations,
+                    });
+                    setSavedGoals(updatedRegistry);
+                    storage.saveSavedGoals(updatedRegistry);
+                  }}
+                  onLaunchTutorPrompt={handleLaunchTutorPrompt}
+                  onSaveAsNote={handleSaveAsNote}
+                />
+              )}
+
               {currentView === 'pricing' && (
                 <PricingView
                   userProfile={profile}
+                  activeProductId={activeProductId}
                   onBackToDashboard={() => setCurrentView('dashboard')}
                   onNavigateToMySubscription={() => setCurrentView('my_subscription')}
-                  onProfileUpdated={updated => setProfile(updated)}
+                  onNavigateToFamily={() => setCurrentView('family')}
+                  onProfileUpdated={updated => {
+                    setProfile(updated);
+                    void refreshEntitlements();
+                  }}
+                />
+              )}
+
+              {currentView === 'family' && (
+                <FamilyPlanView
+                  userProfile={profile}
+                  onNavigateToPricing={() => setCurrentView('pricing')}
+                  onRefreshEntitlements={() => {
+                    void refreshEntitlements();
+                  }}
                 />
               )}
 
               {currentView === 'my_subscription' && (
                 <StudentSubscriptionView
                   userProfile={profile}
+                  activeProductId={activeProductId}
                   onNavigateToPricing={() => setCurrentView('pricing')}
+                  onNavigateToFamily={() => setCurrentView('family')}
                 />
               )}
 

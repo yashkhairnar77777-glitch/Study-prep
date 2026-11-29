@@ -4,12 +4,22 @@ import {
   PlanConfig,
   StudentSubscription,
   PaymentRequest,
+  PaymentOrder,
   Coupon,
   CouponRedemption,
   AdminAuditLog,
   MerchantPaymentConfig,
+  ProductId,
+  ProductPlanConfig,
+  ProductUsageLimits,
+  ProductSubscriptionRecord,
+  EntitlementSummary,
+  FamilyMembership,
+  FamilyInvitation,
+  ProductEntitlementState,
 } from '../types';
 import { storage } from './storage';
+import { getFirebaseIdToken } from './firebaseAuth';
 
 export interface CouponValidationResult {
   isValid: boolean;
@@ -48,7 +58,7 @@ export const FEATURE_REQUIREMENTS: Record<
 > = {
   basic_ai: {
     name: 'Basic AI Tutor',
-    description: 'Everyday conceptual answers and homework help (10 queries/day).',
+    description: 'Everyday conceptual answers and homework help.',
     requiredTier: 'free',
   },
   photo_solver: {
@@ -73,7 +83,7 @@ export const FEATURE_REQUIREMENTS: Record<
   },
   mock_tests: {
     name: 'Full Mock Practice Tests',
-    description: 'Up to 20 full-length practice tests per month with step-by-step solutions.',
+    description: 'Extended full-length practice tests with step-by-step solutions.',
     requiredTier: 'plus',
   },
   formula_sheets: {
@@ -83,12 +93,12 @@ export const FEATURE_REQUIREMENTS: Record<
   },
   flashcards_unlimited: {
     name: 'Expanded Spaced-Repetition Decks',
-    description: 'Build decks up to 200 Leitner flashcards per subject.',
+    description: 'Build expanded Leitner flashcards per subject.',
     requiredTier: 'plus',
   },
   high_capacity_ai: {
     name: 'High-Capacity AI Models',
-    description: 'Priority access to high-capacity reasoning models (Gemini Pro, Claude 3.5, Llama 3.3 70B).',
+    description: 'Priority access to high-capacity reasoning models.',
     requiredTier: 'pro',
   },
   full_pdf_textbooks: {
@@ -97,8 +107,8 @@ export const FEATURE_REQUIREMENTS: Record<
     requiredTier: 'pro',
   },
   custom_marking_rubrics: {
-    name: 'Custom Board Marking Rubrics',
-    description: 'Subjective evaluation with CBSE/ICSE board examiner step-wise grading rubrics.',
+    name: 'Custom Board & Mains Marking Rubrics',
+    description: 'Subjective evaluation with examiner step-wise grading rubrics.',
     requiredTier: 'pro',
   },
 };
@@ -119,29 +129,134 @@ export const hasFeatureAccess = (currentTier: SubscriptionTier, feature: Feature
   return hasTierAccess(currentTier, req.requiredTier);
 };
 
+async function authHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  const token = await getFirebaseIdToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+export interface AdminAnalyticsSummary {
+  totalUsersWithSubscriptions: number;
+  activeDirectSubscriptions: number;
+  activeFamilies: number;
+  pendingPayments: number;
+  approvedPayments: number;
+  rejectedPayments: number;
+  totalRevenueInr: number;
+  perProduct: Record<
+    ProductId,
+    {
+      name: string;
+      activeSubscribers: number;
+      familyCoveredSeats: number;
+      revenueInr: number;
+      aiRequestsToday: number;
+    }
+  >;
+}
+
 export const subscriptionService = {
-  async getPlans(): Promise<{ plans: PlanConfig[]; merchantConfig: Partial<MerchantPaymentConfig> }> {
+  async getBillingCatalog(): Promise<{
+    products: ProductPlanConfig[];
+    legacyPlans: PlanConfig[];
+    familyDiscountPercent: number;
+    merchantConfig: Partial<MerchantPaymentConfig>;
+  }> {
+    const res = await fetch('/api/billing/catalog', {
+      headers: await authHeaders(),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to load billing catalog');
+    }
+    return {
+      products: json.products || [],
+      legacyPlans: json.legacyPlans || [],
+      familyDiscountPercent: Number(json.familyDiscountPercent ?? 25),
+      merchantConfig: json.merchantConfig || {},
+    };
+  },
+
+  async getEntitlements(
+    studentEmail?: string,
+    productId: ProductId = 'school'
+  ): Promise<{ entitlements: EntitlementSummary; verifiedIdentity: boolean }> {
+    const headers = await authHeaders({
+      'x-product-id': productId,
+      ...(studentEmail ? { 'x-student-email': studentEmail } : {}),
+    });
+    const res = await fetch('/api/billing/entitlements', { headers });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to fetch entitlements');
+    }
+    return {
+      entitlements: json.entitlements,
+      verifiedIdentity: Boolean(json.verifiedIdentity),
+    };
+  },
+
+  async getUsageSummary(
+    studentEmail?: string,
+    productId: ProductId = 'school'
+  ): Promise<{
+    activeProductId: ProductId;
+    activeProduct: ProductEntitlementState;
+    products: Record<ProductId, ProductEntitlementState>;
+  }> {
+    const headers = await authHeaders({
+      'x-product-id': productId,
+      ...(studentEmail ? { 'x-student-email': studentEmail } : {}),
+    });
+    const res = await fetch('/api/usage/summary', { headers });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to fetch usage summary');
+    }
+    return {
+      activeProductId: json.activeProductId,
+      activeProduct: json.activeProduct,
+      products: json.products,
+    };
+  },
+
+  async getPlans(): Promise<{
+    plans: PlanConfig[];
+    productPlans: ProductPlanConfig[];
+    familyDiscountPercent: number;
+    merchantConfig: Partial<MerchantPaymentConfig>;
+  }> {
     const res = await fetch('/api/subscription/plans');
     const json = await res.json();
     if (!res.ok || !json.success) {
       throw new Error(json.error || 'Failed to fetch subscription plans');
     }
     return {
-      plans: json.plans,
-      merchantConfig: json.merchantConfig,
+      plans: json.plans || [],
+      productPlans: json.productPlans || [],
+      familyDiscountPercent: Number(json.familyDiscountPercent ?? 25),
+      merchantConfig: json.merchantConfig || {},
     };
   },
 
-  async getStatus(studentEmail?: string): Promise<{
+  async getStatus(
+    studentEmail?: string,
+    productId: ProductId = 'school'
+  ): Promise<{
     subscription: StudentSubscription;
     planConfig: PlanConfig;
+    entitlements?: EntitlementSummary;
     isAdmin: boolean;
+    verifiedIdentity?: boolean;
     merchantConfig: MerchantPaymentConfig;
   }> {
-    const headers: Record<string, string> = {};
-    if (studentEmail) {
-      headers['x-student-email'] = studentEmail;
-    }
+    const headers = await authHeaders({
+      'x-product-id': productId,
+      ...(studentEmail ? { 'x-student-email': studentEmail } : {}),
+    });
     const res = await fetch('/api/subscription/status', { headers });
     const json = await res.json();
     if (!res.ok || !json.success) {
@@ -150,29 +265,62 @@ export const subscriptionService = {
     return {
       subscription: json.subscription,
       planConfig: json.planConfig,
-      isAdmin: json.isAdmin,
+      entitlements: json.entitlements,
+      isAdmin: Boolean(json.isAdmin),
+      verifiedIdentity: Boolean(json.verifiedIdentity),
       merchantConfig: json.merchantConfig,
     };
   },
 
+  async createPaymentOrder(payload: {
+    studentEmail?: string;
+    studentName?: string;
+    productIds: ProductId[];
+    isFamilyBundle?: boolean;
+    billingDuration: BillingDuration;
+    couponCode?: string;
+  }): Promise<{ order: PaymentOrder; merchantConfig: Partial<MerchantPaymentConfig> }> {
+    const headers = await authHeaders({
+      'Content-Type': 'application/json',
+      ...(payload.studentEmail ? { 'x-student-email': payload.studentEmail } : {}),
+    });
+    const res = await fetch('/api/payments/orders', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to create server payment order');
+    }
+    return {
+      order: json.order,
+      merchantConfig: json.merchantConfig || {},
+    };
+  },
+
   async submitUpiPayment(payload: {
+    orderId?: string;
     studentEmail: string;
     studentName: string;
     payerUpiId: string;
     utrNumber: string;
     plan: SubscriptionTier;
+    productIds?: ProductId[];
+    isFamilyBundle?: boolean;
     duration: BillingDuration;
     amount: number;
     couponCodeApplied?: string;
     discountAmount?: number;
     screenshotBase64?: string;
   }): Promise<{ message: string; paymentRequest: PaymentRequest }> {
+    const headers = await authHeaders({
+      'Content-Type': 'application/json',
+      'x-student-email': payload.studentEmail,
+    });
     const res = await fetch('/api/payments/request', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-student-email': payload.studentEmail,
-      },
+      headers,
       body: JSON.stringify(payload),
     });
     const json = await res.json();
@@ -187,19 +335,20 @@ export const subscriptionService = {
 
   async getMyRequests(studentEmail: string): Promise<{
     requests: PaymentRequest[];
+    orders: PaymentOrder[];
     redemptions: CouponRedemption[];
   }> {
-    const res = await fetch('/api/payments/my-requests', {
-      headers: {
-        'x-student-email': studentEmail,
-      },
+    const headers = await authHeaders({
+      'x-student-email': studentEmail,
     });
+    const res = await fetch('/api/payments/my-requests', { headers });
     const json = await res.json();
     if (!res.ok || !json.success) {
       throw new Error(json.error || 'Failed to fetch payment history');
     }
     return {
       requests: json.requests || [],
+      orders: json.orders || [],
       redemptions: json.redemptions || [],
     };
   },
@@ -210,9 +359,13 @@ export const subscriptionService = {
     targetPlan?: SubscriptionTier
   ): Promise<CouponValidationResult> {
     try {
+      const headers = await authHeaders({
+        'Content-Type': 'application/json',
+        ...(studentEmail ? { 'x-student-email': studentEmail } : {}),
+      });
       const res = await fetch('/api/coupons/validate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ code: code.trim().toUpperCase(), studentEmail, targetPlan }),
       });
       const json = await res.json();
@@ -238,7 +391,8 @@ export const subscriptionService = {
         freePlanGranted: freePlan,
         durationDays: val.durationDays || val.coupon?.durationDays || 30,
         description:
-          val.coupon?.description || (freePlan ? `100% Free ${freePlan.toUpperCase()} access for ${val.durationDays || 30} days` : ''),
+          val.coupon?.description ||
+          (freePlan ? `100% Free ${freePlan.toUpperCase()} access for ${val.durationDays || 30} days` : ''),
       };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Coupon validation failed';
@@ -254,18 +408,25 @@ export const subscriptionService = {
     code: string,
     studentEmail: string,
     studentName?: string,
-    targetPlan?: SubscriptionTier
+    targetPlan?: SubscriptionTier,
+    productId: ProductId = 'school'
   ): Promise<{
     message: string;
     planGranted?: SubscriptionTier;
+    productIdsGranted?: ProductId[];
     durationDaysGranted?: number;
     expiresAt?: number;
     subscription?: StudentSubscription;
     discountApplied?: number;
   }> {
+    const headers = await authHeaders({
+      'Content-Type': 'application/json',
+      'x-product-id': productId,
+      ...(studentEmail ? { 'x-student-email': studentEmail } : {}),
+    });
     const res = await fetch('/api/coupons/redeem', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ code: code.trim().toUpperCase(), studentEmail, studentName, targetPlan }),
     });
     const json = await res.json();
@@ -273,7 +434,6 @@ export const subscriptionService = {
       throw new Error(json.error || 'Coupon redemption failed');
     }
 
-    // Automatically sync localStorage profile and emit event
     if (json.planGranted) {
       try {
         const currentProf = storage.getProfile();
@@ -292,7 +452,93 @@ export const subscriptionService = {
     return json;
   },
 
-  // Admin Password & Session Authentication
+  // --- TWO-MEMBER FAMILY PLAN APIS ---
+  async getFamilyStatus(): Promise<{
+    family: FamilyMembership | null;
+    pendingIncomingInvite: FamilyInvitation | null;
+    pendingOutgoingInvites: FamilyInvitation[];
+    familyDiscountPercent: number;
+  }> {
+    const headers = await authHeaders();
+    const res = await fetch('/api/family/status', { headers });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to load Family Plan status');
+    }
+    return {
+      family: json.family || null,
+      pendingIncomingInvite: json.pendingIncomingInvite || null,
+      pendingOutgoingInvites: json.pendingOutgoingInvites || [],
+      familyDiscountPercent: Number(json.familyDiscountPercent ?? 25),
+    };
+  },
+
+  async createFamilyInvitation(invitedEmail: string): Promise<FamilyInvitation> {
+    const headers = await authHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch('/api/family/invitations', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ invitedEmail }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to create family invitation');
+    }
+    return json.invitation;
+  },
+
+  async acceptFamilyInvitation(token: string): Promise<{ message: string; family: FamilyMembership }> {
+    const headers = await authHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch(`/api/family/invitations/${encodeURIComponent(token.trim())}/accept`, {
+      method: 'POST',
+      headers,
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to accept family invitation');
+    }
+    return { message: json.message, family: json.family };
+  },
+
+  async revokeFamilyInvitation(inviteId: string): Promise<void> {
+    const headers = await authHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch(`/api/family/invitations/${encodeURIComponent(inviteId)}/revoke`, {
+      method: 'POST',
+      headers,
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to revoke invitation');
+    }
+  },
+
+  async removeFamilyMember(): Promise<{ message: string; family: FamilyMembership }> {
+    const headers = await authHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch('/api/family/remove-member', {
+      method: 'POST',
+      headers,
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to remove family member');
+    }
+    return { message: json.message, family: json.family };
+  },
+
+  async transferFamilyOwnership(): Promise<{ message: string; family: FamilyMembership }> {
+    const headers = await authHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch('/api/family/transfer-ownership', {
+      method: 'POST',
+      headers,
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to transfer family ownership');
+    }
+    return { message: json.message, family: json.family };
+  },
+
+  // --- ADMIN AUTHENTICATION & MANAGEMENT ---
   getAdminAuthToken(): string | null {
     try {
       return sessionStorage.getItem('oryqen_admin_token');
@@ -313,21 +559,73 @@ export const subscriptionService = {
     } catch {}
   },
 
-  getAdminHeaders(adminEmail: string): Record<string, string> {
+  async getAdminHeaders(adminEmail: string): Promise<Record<string, string>> {
     const token = this.getAdminAuthToken() || '';
-    return {
+    return authHeaders({
       'x-admin-email': adminEmail,
       'x-admin-token': token,
+    });
+  },
+
+  async getAdminAuthStatus(): Promise<{
+    requiresBootstrap: boolean;
+    hasEnvPasscode: boolean;
+    hasStoredHash: boolean;
+    isVerifiedAdminEmail: boolean;
+  }> {
+    const res = await fetch('/api/admin/auth/status', {
+      headers: await authHeaders(),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to check admin auth status');
+    }
+    return {
+      requiresBootstrap: Boolean(json.requiresBootstrap),
+      hasEnvPasscode: Boolean(json.hasEnvPasscode),
+      hasStoredHash: Boolean(json.hasStoredHash),
+      isVerifiedAdminEmail: Boolean(json.isVerifiedAdminEmail),
     };
+  },
+
+  async bootstrapAdminPasscode(
+    passcode: string,
+    email?: string
+  ): Promise<{ success: boolean; token?: string; error?: string }> {
+    const headers = await authHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch('/api/admin/auth/bootstrap', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ passcode, email }),
+    });
+    const json = await res.json();
+    if (res.ok && json.success && json.token) {
+      this.setAdminAuthToken(json.token);
+    }
+    return json;
+  },
+
+  async verifyAdminFirebase(): Promise<{ success: boolean; token?: string; error?: string }> {
+    const headers = await authHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch('/api/admin/auth/verify-firebase', {
+      method: 'POST',
+      headers,
+    });
+    const json = await res.json();
+    if (res.ok && json.success && json.token) {
+      this.setAdminAuthToken(json.token);
+    }
+    return json;
   },
 
   async verifyAdminPassword(
     password: string,
     email?: string
-  ): Promise<{ success: boolean; token?: string; error?: string }> {
+  ): Promise<{ success: boolean; token?: string; error?: string; requiresBootstrap?: boolean }> {
+    const headers = await authHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch('/api/admin/auth/verify-password', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ password, email }),
     });
     const json = await res.json();
@@ -337,7 +635,6 @@ export const subscriptionService = {
     return json;
   },
 
-  // Admin APIs
   async getAdminPayments(
     adminEmail: string,
     filter?: { status?: string; search?: string }
@@ -347,7 +644,7 @@ export const subscriptionService = {
     if (filter?.search) query.set('search', filter.search);
 
     const res = await fetch(`/api/admin/payments?${query.toString()}`, {
-      headers: this.getAdminHeaders(adminEmail),
+      headers: await this.getAdminHeaders(adminEmail),
     });
     const json = await res.json();
     if (!res.ok || !json.success) {
@@ -362,16 +659,18 @@ export const subscriptionService = {
     data: {
       action: 'approve' | 'reject';
       approvedPlan?: SubscriptionTier;
+      approvedProductIds?: ProductId[];
       approvedDuration?: BillingDuration;
       adminNotes?: string;
       rejectionReason?: string;
     }
   ): Promise<{ message: string; paymentRequest: PaymentRequest; subscription?: StudentSubscription }> {
+    const headers = await this.getAdminHeaders(adminEmail);
     const res = await fetch(`/api/admin/payments/${requestId}/review`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...this.getAdminHeaders(adminEmail),
+        ...headers,
       },
       body: JSON.stringify(data),
     });
@@ -384,7 +683,7 @@ export const subscriptionService = {
 
   async getAdminCoupons(adminEmail: string): Promise<{ coupons: Coupon[]; redemptions: CouponRedemption[] }> {
     const res = await fetch('/api/admin/coupons', {
-      headers: this.getAdminHeaders(adminEmail),
+      headers: await this.getAdminHeaders(adminEmail),
     });
     const json = await res.json();
     if (!res.ok || !json.success) {
@@ -397,11 +696,12 @@ export const subscriptionService = {
   },
 
   async createCoupon(adminEmail: string, payload: Partial<Coupon>): Promise<Coupon> {
+    const headers = await this.getAdminHeaders(adminEmail);
     const res = await fetch('/api/admin/coupons', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...this.getAdminHeaders(adminEmail),
+        ...headers,
       },
       body: JSON.stringify(payload),
     });
@@ -415,7 +715,7 @@ export const subscriptionService = {
   async toggleCouponActive(adminEmail: string, couponId: string): Promise<Coupon> {
     const res = await fetch(`/api/admin/coupons/${couponId}/toggle`, {
       method: 'PATCH',
-      headers: this.getAdminHeaders(adminEmail),
+      headers: await this.getAdminHeaders(adminEmail),
     });
     const json = await res.json();
     if (!res.ok || !json.success) {
@@ -430,11 +730,12 @@ export const subscriptionService = {
     monthlyPrice: number,
     yearlyPrice: number
   ): Promise<PlanConfig[]> {
+    const headers = await this.getAdminHeaders(adminEmail);
     const res = await fetch('/api/admin/plans/price', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...this.getAdminHeaders(adminEmail),
+        ...headers,
       },
       body: JSON.stringify({ planId, monthlyPrice, yearlyPrice }),
     });
@@ -445,9 +746,133 @@ export const subscriptionService = {
     return json.plans;
   },
 
+  async updateProductPlan(
+    adminEmail: string,
+    productId: ProductId,
+    payload: {
+      monthlyPrice?: number;
+      yearlyPrice?: number;
+      freeLimits?: Partial<ProductUsageLimits>;
+      premiumLimits?: Partial<ProductUsageLimits>;
+    }
+  ): Promise<{ productPlan: ProductPlanConfig; products: ProductPlanConfig[] }> {
+    const headers = await this.getAdminHeaders(adminEmail);
+    const res = await fetch(`/api/admin/product-plans/${productId}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to update product plan');
+    }
+    return { productPlan: json.productPlan, products: json.products };
+  },
+
+  async updateFamilyDiscount(adminEmail: string, familyDiscountPercent: number): Promise<number> {
+    const headers = await this.getAdminHeaders(adminEmail);
+    const res = await fetch('/api/admin/family-discount', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: JSON.stringify({ familyDiscountPercent }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to update family discount');
+    }
+    return Number(json.familyDiscountPercent);
+  },
+
+  async getAdminSubscriptions(adminEmail: string): Promise<{
+    productSubscriptions: ProductSubscriptionRecord[];
+    families: FamilyMembership[];
+  }> {
+    const res = await fetch('/api/admin/subscriptions', {
+      headers: await this.getAdminHeaders(adminEmail),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to load subscriptions');
+    }
+    return {
+      productSubscriptions: json.productSubscriptions || [],
+      families: json.families || [],
+    };
+  },
+
+  async grantAdminProductSubscription(
+    adminEmail: string,
+    payload: {
+      studentEmail: string;
+      productId: ProductId;
+      billingDuration: BillingDuration;
+      durationDays?: number;
+    }
+  ): Promise<ProductSubscriptionRecord> {
+    const headers = await this.getAdminHeaders(adminEmail);
+    const res = await fetch('/api/admin/subscriptions/grant', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to grant product subscription');
+    }
+    return json.subscription;
+  },
+
+  async revokeAdminProductSubscription(
+    adminEmail: string,
+    studentEmail: string,
+    productId: ProductId
+  ): Promise<void> {
+    const headers = await this.getAdminHeaders(adminEmail);
+    const res = await fetch('/api/admin/subscriptions/revoke', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: JSON.stringify({ studentEmail, productId }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to revoke product subscription');
+    }
+  },
+
+  async getAdminAnalytics(adminEmail: string): Promise<{
+    analytics: AdminAnalyticsSummary;
+    families: FamilyMembership[];
+    products: ProductPlanConfig[];
+  }> {
+    const res = await fetch('/api/admin/analytics', {
+      headers: await this.getAdminHeaders(adminEmail),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.success) {
+      throw new Error(json.error || 'Failed to load admin analytics');
+    }
+    return {
+      analytics: json.analytics,
+      families: json.families || [],
+      products: json.products || [],
+    };
+  },
+
   async getAdminAuditLogs(adminEmail: string): Promise<AdminAuditLog[]> {
     const res = await fetch('/api/admin/audit-logs', {
-      headers: this.getAdminHeaders(adminEmail),
+      headers: await this.getAdminHeaders(adminEmail),
     });
     const json = await res.json();
     if (!res.ok || !json.success) {
@@ -460,11 +885,12 @@ export const subscriptionService = {
     adminEmail: string,
     config: Partial<MerchantPaymentConfig>
   ): Promise<MerchantPaymentConfig> {
+    const headers = await this.getAdminHeaders(adminEmail);
     const res = await fetch('/api/admin/config', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...this.getAdminHeaders(adminEmail),
+        ...headers,
       },
       body: JSON.stringify(config),
     });
@@ -475,3 +901,4 @@ export const subscriptionService = {
     return json.merchantConfig;
   },
 };
+

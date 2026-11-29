@@ -30,8 +30,10 @@ import {
   Clock,
   Target,
   ArrowRightLeft,
+  Landmark,
+  Users,
 } from 'lucide-react';
-import { Conversation, UserProfile, AppView, GoalConfig } from '../types';
+import { Conversation, UserProfile, AppView, GoalConfig, ProductEntitlementState } from '../types';
 import { OryqenLogo } from './OryqenLogo';
 
 interface SidebarProps {
@@ -46,6 +48,7 @@ interface SidebarProps {
   profile: UserProfile;
   goalConfig: GoalConfig;
   savedGoalsCount: number;
+  activeEntitlement?: ProductEntitlementState | null;
   onOpenGoalSwitcher: () => void;
   isOpenMobile: boolean;
   onCloseMobile: () => void;
@@ -68,6 +71,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   profile,
   goalConfig,
   savedGoalsCount,
+  activeEntitlement,
   onOpenGoalSwitcher,
   isOpenMobile,
   onCloseMobile,
@@ -104,6 +108,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const mainNav = [
     { id: 'dashboard' as const, label: 'Dashboard', icon: LayoutDashboard },
     { id: 'syllabus' as const, label: 'Syllabus Tracker', icon: Target },
+    ...(goalConfig.kind === 'upsc'
+      ? [
+          {
+            id: 'upsc_hub' as const,
+            label: 'UPSC Prep Studio',
+            icon: Landmark,
+          },
+        ]
+      : []),
     ...(showNcertHub
       ? [
           {
@@ -150,7 +163,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ? 'NEET Mock Tests'
           : 'MCQ & Mock Tests',
       icon: Award,
-      locked: profile.subscriptionTier === 'free',
+      locked:
+        profile.subscriptionTier === 'free' &&
+        activeEntitlement?.tier !== 'premium',
     },
     { id: 'timer' as const, label: 'Study Timer', icon: Clock },
     { id: 'revision' as const, label: 'Flashcards', icon: Layers },
@@ -158,6 +173,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'notes' as const, label: 'Study Notes', icon: BookMarked },
     { id: 'progress' as const, label: 'Performance Analytics', icon: BarChart3 },
     { id: 'pricing' as const, label: 'Plans & UPI Payment', icon: CreditCard, highlight: true },
+    { id: 'family' as const, label: 'Family Plan (2 Seats)', icon: Users },
     { id: 'my_subscription' as const, label: 'My Subscription', icon: Sparkles },
     { id: 'admin_payments' as const, label: 'Admin Access', icon: ShieldAlert },
   ];
@@ -474,34 +490,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
-        {/* Upgrade & UPI Payment Card for Free & Plus Students */}
-        {!isCollapsedDesktop && profile.subscriptionTier !== 'pro' && (
-          <div className="mx-3 my-2 p-3 rounded-2xl bg-gradient-to-br from-indigo-950/80 via-purple-950/60 to-slate-900 border border-indigo-500/40 text-xs space-y-2 shadow-md">
-            <div className="flex items-center justify-between">
-              <span className="font-bold text-white flex items-center gap-1.5 text-[11px]">
-                <Crown className="w-3.5 h-3.5 text-amber-400" />
-                {profile.subscriptionTier === 'plus' ? 'Upgrade to Pro' : 'Unlock Plus & Pro'}
-              </span>
-              <span className="text-[10px] font-extrabold text-emerald-400 bg-emerald-500/20 px-1.5 py-0.5 rounded border border-emerald-500/30">
-                UPI / QR
-              </span>
+        {/* Upgrade & UPI Payment Card when active product is not Premium */}
+        {!isCollapsedDesktop &&
+          profile.subscriptionTier !== 'pro' &&
+          activeEntitlement?.tier !== 'premium' && (
+            <div className="mx-3 my-2 p-3 rounded-2xl bg-gradient-to-br from-indigo-950/80 via-purple-950/60 to-slate-900 border border-indigo-500/40 text-xs space-y-2 shadow-md">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-white flex items-center gap-1.5 text-[11px]">
+                  <Crown className="w-3.5 h-3.5 text-amber-400" />
+                  <span>
+                    {activeEntitlement
+                      ? `Upgrade ${activeEntitlement.productName}`
+                      : 'Unlock Premium'}
+                  </span>
+                </span>
+                <span className="text-[10px] font-extrabold text-emerald-400 bg-emerald-500/20 px-1.5 py-0.5 rounded border border-emerald-500/30">
+                  UPI / QR
+                </span>
+              </div>
+              <p className="text-[10px] text-slate-300 leading-snug">
+                Unlock expanded daily AI limits, visual sheets, full mocks, and 2-seat Family bundles.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setCurrentView('pricing');
+                  onCloseMobile();
+                }}
+                className="w-full py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white font-bold text-[11px] shadow-sm flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <span>View Plans & Pay via UPI</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
             </div>
-            <p className="text-[10px] text-slate-300 leading-snug">
-              Unlock NCERT Graphic Notes, Oral Viva Examiner & Full Mock Practice Tests.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setCurrentView('pricing');
-                onCloseMobile();
-              }}
-              className="w-full py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white font-bold text-[11px] shadow-sm flex items-center justify-center gap-1 cursor-pointer"
-            >
-              <span>View Plans & Pay via UPI</span>
-              <ArrowRight className="w-3 h-3" />
-            </button>
-          </div>
-        )}
+          )}
 
         {/* Footer Actions: Settings, Backup, Overview */}
         <div className="p-3 border-t border-[#19233d] space-y-1">

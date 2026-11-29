@@ -170,6 +170,19 @@ export const subscribeToAuth = (
   return onAuthStateChanged(auth, callback);
 };
 
+/**
+ * Retrieve the current Firebase ID token for verified backend calls.
+ */
+export const getFirebaseIdToken = async (forceRefresh = false): Promise<string | null> => {
+  try {
+    const user = auth.currentUser;
+    if (!user) return null;
+    return await user.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+};
+
 // ==========================================
 // REAL CLOUD DATA SYNCHRONIZATION WITH FIRESTORE
 // ==========================================

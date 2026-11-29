@@ -9,6 +9,7 @@ import {
   GradeLevel,
   MockTestAttempt,
   PreparationLevel,
+  ProductId,
   SavedNote,
   StudyTask,
   SubjectCategory,
@@ -96,6 +97,19 @@ export function resolveActiveGoalKind(profile: UserProfile): ActiveGoalKind {
     if (cat.includes('JEE') || cat.includes('ENGINEERING')) return 'jee';
   }
   return 'school';
+}
+
+export function getProductIdFromGoal(config?: Pick<GoalConfig, 'kind'> | null): ProductId {
+  if (!config) return 'school';
+  if (config.kind === 'upsc' || config.kind === 'neet' || config.kind === 'jee') {
+    return config.kind;
+  }
+  return 'school';
+}
+
+export function getProductIdFromProfile(profile?: Partial<UserProfile> | null): ProductId {
+  if (!profile) return 'school';
+  return resolveActiveGoalKind(profile as UserProfile);
 }
 
 export function deriveGoalId(config: Pick<GoalConfig, 'pathType' | 'board' | 'selectedClass' | 'academicYear' | 'competitiveExam' | 'targetExamYear'>): string {

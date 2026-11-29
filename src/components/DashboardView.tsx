@@ -41,6 +41,7 @@ import {
   GoalConfig,
   TopicStatus,
   SubjectCategory,
+  ProductEntitlementState,
 } from '../types';
 import { usePomodoro } from '../contexts/PomodoroContext';
 import { storage } from '../lib/storage';
@@ -57,6 +58,7 @@ interface DashboardViewProps {
   tasks: StudyTask[];
   onToggleTask: (id: string) => void;
   providerStatus: ProviderStatus | null;
+  activeEntitlement?: ProductEntitlementState | null;
   onNavigate: (view: AppView) => void;
   onSelectConversation: (id: string) => void;
   onOpenGoalSwitcher: () => void;
@@ -75,6 +77,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   mockTests,
   tasks,
   onToggleTask,
+  activeEntitlement,
   onNavigate,
   onOpenGoalSwitcher,
   onLaunchTutorPrompt,
@@ -289,6 +292,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     style={{ width: `${goalProgressPercent}%` }}
                   />
                 </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-300 font-medium">
+                    {activeEntitlement
+                      ? `${activeEntitlement.productName} · ${activeEntitlement.tier.toUpperCase()}`
+                      : 'Active Plan'}
+                  </span>
+                  {activeEntitlement && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('my_subscription')}
+                      className="text-violet-300 hover:underline font-semibold tabular-nums cursor-pointer"
+                    >
+                      {activeEntitlement.usage.aiRequestsToday}/{activeEntitlement.limits.aiRequestsPerDay} AI today
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -497,12 +516,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
 
               <div
-                onClick={() =>
-                  onLaunchTutorPrompt(
-                    `Evaluate my UPSC Optional Subject strategy for "${goalConfig.upscOptionalSubject || 'Political Science & International Relations'}" and give me 2 high-yield Mains questions.`,
-                    'UPSC General Studies'
-                  )
-                }
+                onClick={() => onNavigate('upsc_hub')}
                 className="surface-card-interactive p-5 rounded-2xl cursor-pointer space-y-2.5"
               >
                 <div className="flex items-center justify-between">
@@ -512,10 +526,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </span>
                 </div>
                 <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-                  Optional & Answer Writing Lab
+                  UPSC Prep Studio (PYQ, Mains &amp; DAF)
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-400">
-                  Practice 150/250-word structured Mains answers and optional topics with instant critique.
+                  Explore PYQ trends, practice 150/250w Mains &amp; Essay answers, manage Optional &amp; Interview prep.
                 </p>
               </div>
             </div>
@@ -542,15 +556,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
 
               <div
-                onClick={() => onNavigate('generator')}
+                onClick={() =>
+                  onLaunchTutorPrompt(
+                    `Generate a high-yield JEE Main & Advanced formula sheet and 5 multi-concept numerical problems for my focus subject (${goalConfig.primarySubject}). Include boundary conditions and common sign errors.`,
+                    goalConfig.primarySubject
+                  )
+                }
                 className="surface-card-interactive p-5 rounded-2xl cursor-pointer space-y-2.5"
               >
                 <Atom className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                 <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-                  Formula & Concept Sheets
+                  Formula &amp; Problem Sprint
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-400">
-                  Generate condensed JEE formula sheets and active-recall decks per chapter.
+                  Launch rapid JEE formula revision and multi-concept problem sets with instant hints.
                 </p>
               </div>
 
@@ -598,7 +617,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   NCERT-Based Revision
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-400">
-                  High-yield NCERT Biology & Chemistry line-by-line conceptual mastery.
+                  High-yield NCERT Biology &amp; Chemistry line-by-line conceptual mastery.
                 </p>
               </div>
 
@@ -608,7 +627,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               >
                 <FlaskConical className="w-5 h-5 text-violet-600 dark:text-violet-400" />
                 <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-                  Topic-Wise Bio & Chem Packs
+                  Topic-Wise Bio &amp; Chem Packs
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-400">
                   Build flashcards and summary notes for Genetics, Human Physiology, and Organic Chemistry.
@@ -629,15 +648,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
 
               <div
-                onClick={() => onNavigate('progress')}
+                onClick={() => {
+                  const weakTopicNames = revisionQueueTopics.map(t => t.title);
+                  const lowAccuracyExams = mockTests
+                    .filter(m => m.accuracyPercentage < 65)
+                    .map(m => m.examTitle);
+                  const targetContext =
+                    weakTopicNames.length > 0
+                      ? weakTopicNames.join(', ')
+                      : lowAccuracyExams.length > 0
+                      ? lowAccuracyExams.join(', ')
+                      : 'Human Physiology, Genetics & Organic Mechanisms';
+                  onLaunchTutorPrompt(
+                    `Run a targeted NEET-UG weak-topic diagnostic and remedial drill focusing on: ${targetContext}. Ask 5 NCERT Assertion-Reason & MCQ questions and pinpoint common traps.`,
+                    'Biology'
+                  );
+                }}
                 className="surface-card-interactive p-5 rounded-2xl cursor-pointer space-y-2.5"
               >
                 <BarChart3 className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
                 <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-                  Performance Analysis
+                  Weak-Topic Remedial Drill
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-400">
-                  Track Botany, Zoology, Physics, and Chemistry accuracy over time.
+                  {revisionQueueTopics.length > 0
+                    ? `${revisionQueueTopics.length} flagged weak topic${revisionQueueTopics.length > 1 ? 's' : ''} ready for targeted NCERT practice.`
+                    : 'Run a diagnostic NCERT Assertion-Reason drill on high-weightage NEET topics.'}
                 </p>
               </div>
             </div>
