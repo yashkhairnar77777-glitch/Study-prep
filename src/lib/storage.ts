@@ -429,9 +429,7 @@ export const storage = {
   saveProfile(profile: UserProfile): void {
     try {
       localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(profile));
-    } catch (e) {
-      console.warn('Storage saveProfile failed', e);
-    }
+    } catch {}
   },
 
   getConversations(): Conversation[] {
@@ -446,9 +444,7 @@ export const storage = {
   saveConversations(convos: Conversation[]): void {
     try {
       localStorage.setItem(STORAGE_KEYS.CONVERSATIONS, JSON.stringify(convos));
-    } catch (e) {
-      console.warn('Storage saveConversations failed', e);
-    }
+    } catch {}
   },
 
   getActiveConvoId(): string | null {
@@ -466,9 +462,7 @@ export const storage = {
       } else {
         localStorage.removeItem(STORAGE_KEYS.ACTIVE_CONVO_ID);
       }
-    } catch (e) {
-      console.warn('Storage setActiveConvoId failed', e);
-    }
+    } catch {}
   },
 
   getFlashcards(): Flashcard[] {
@@ -485,9 +479,7 @@ export const storage = {
   saveFlashcards(cards: Flashcard[]): void {
     try {
       localStorage.setItem(STORAGE_KEYS.FLASHCARDS, JSON.stringify(cards));
-    } catch (e) {
-      console.warn('Storage saveFlashcards failed', e);
-    }
+    } catch {}
   },
 
   getNotes(): SavedNote[] {
@@ -509,9 +501,7 @@ export const storage = {
   saveNotes(notes: SavedNote[]): void {
     try {
       localStorage.setItem(STORAGE_KEYS.NOTES, JSON.stringify(notes));
-    } catch (e) {
-      console.warn('Storage saveNotes failed', e);
-    }
+    } catch {}
   },
 
   getMockTests(): MockTestAttempt[] {
@@ -535,9 +525,7 @@ export const storage = {
       const tests = this.getMockTests().filter(t => t.id !== test.id);
       tests.unshift(test);
       localStorage.setItem(STORAGE_KEYS.MOCK_TESTS, JSON.stringify(tests));
-    } catch (e) {
-      console.warn('Storage saveMockTest failed', e);
-    }
+    } catch {}
   },
 
   saveMockTests(tests: MockTestAttempt[]): void {
@@ -549,9 +537,7 @@ export const storage = {
         return true;
       });
       localStorage.setItem(STORAGE_KEYS.MOCK_TESTS, JSON.stringify(deduped));
-    } catch (e) {
-      console.warn('Storage saveMockTests failed', e);
-    }
+    } catch {}
   },
 
   reviewCard(cardId: string, rating: 'easy' | 'medium' | 'hard'): Flashcard[] {
@@ -606,9 +592,7 @@ export const storage = {
   saveTasks(tasks: StudyTask[]): void {
     try {
       localStorage.setItem(STORAGE_KEYS.STUDY_TASKS, JSON.stringify(tasks));
-    } catch (e) {
-      console.warn('Storage saveTasks failed', e);
-    }
+    } catch {}
   },
 
   getFocusSessions(): PomodoroSession[] {
@@ -639,9 +623,7 @@ export const storage = {
         });
         this.recordStudyEngagement(session.durationMinutes);
       }
-    } catch (e) {
-      console.warn('Storage saveFocusSession failed', e);
-    }
+    } catch {}
   },
 
   getStudyActivities(): StudyActivity[] {
@@ -666,8 +648,7 @@ export const storage = {
       const updated = [newAct, ...activities].slice(0, 50);
       localStorage.setItem(STORAGE_KEYS.STUDY_ACTIVITIES, JSON.stringify(updated));
       return newAct;
-    } catch (e) {
-      console.warn('Storage addStudyActivity failed', e);
+    } catch {
       return {
         ...activity,
         id: `act-${Date.now()}`,
@@ -737,9 +718,7 @@ export const storage = {
 
     try {
       localStorage.setItem(STORAGE_KEYS.STUDY_STREAK, JSON.stringify(streak));
-    } catch (e) {
-      console.warn('Storage recordStudyEngagement failed', e);
-    }
+    } catch {}
     return streak;
   },
 
@@ -764,7 +743,10 @@ export const storage = {
   importAllData(jsonStr: string): boolean {
     try {
       const parsed = JSON.parse(jsonStr);
-      if (parsed.profile) this.saveProfile(parsed.profile);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+      if (parsed.profile && typeof parsed.profile === 'object' && !Array.isArray(parsed.profile)) {
+        this.saveProfile({ ...DEFAULT_PROFILE, ...parsed.profile });
+      }
       if (Array.isArray(parsed.conversations)) this.saveConversations(parsed.conversations);
       if (Array.isArray(parsed.flashcards)) this.saveFlashcards(parsed.flashcards);
       if (Array.isArray(parsed.notes)) this.saveNotes(parsed.notes);
@@ -775,29 +757,46 @@ export const storage = {
       if (Array.isArray(parsed.studyActivities)) {
         localStorage.setItem(STORAGE_KEYS.STUDY_ACTIVITIES, JSON.stringify(parsed.studyActivities));
       }
-      if (parsed.streak) {
+      if (parsed.streak && typeof parsed.streak === 'object') {
         localStorage.setItem(STORAGE_KEYS.STUDY_STREAK, JSON.stringify(parsed.streak));
       }
       if (Array.isArray(parsed.mockTests)) {
         this.saveMockTests(parsed.mockTests);
       }
-      if (parsed.topicProgress && typeof parsed.topicProgress === 'object') {
+      if (parsed.topicProgress && typeof parsed.topicProgress === 'object' && !Array.isArray(parsed.topicProgress)) {
         this.saveTopicProgress(parsed.topicProgress);
       }
-      if (parsed.savedGoals && typeof parsed.savedGoals === 'object') {
+      if (parsed.savedGoals && typeof parsed.savedGoals === 'object' && !Array.isArray(parsed.savedGoals)) {
         this.saveSavedGoals(parsed.savedGoals);
       }
       return true;
-    } catch (e) {
-      console.error('Failed to parse import data', e);
+    } catch {
       return false;
     }
   },
 
+  clearUserSessionData(): void {
+    try {
+      const currentTheme = this.getProfile().theme;
+      Object.values(STORAGE_KEYS).forEach(k => localStorage.removeItem(k));
+      [
+        'oryqen_google_user',
+        'oryqen_ncert_completed_chapters',
+        'oryqen_notification_history_v1',
+        'oryqen_last_flashcard_notif_ts',
+        'oryqen_notified_task_ids_v1',
+        'oryqen_admin_token',
+      ].forEach(k => localStorage.removeItem(k));
+      sessionStorage.removeItem('oryqen_admin_token');
+      this.saveProfile({
+        ...DEFAULT_PROFILE,
+        theme: currentTheme === 'light' ? 'light' : 'dark',
+      });
+    } catch {}
+  },
+
   logoutUser(): void {
-    const profile = this.getProfile();
-    profile.isOnboarded = false;
-    this.saveProfile(profile);
+    this.clearUserSessionData();
   },
 
   getGeneratedStudyPacks(): GeneratedStudyPack[] {
@@ -819,18 +818,14 @@ export const storage = {
         packs.unshift(pack);
       }
       localStorage.setItem(STORAGE_KEYS.GENERATED_PACKS, JSON.stringify(packs));
-    } catch (e) {
-      console.warn('Storage saveGeneratedStudyPack failed', e);
-    }
+    } catch {}
   },
 
   deleteGeneratedStudyPack(id: string): void {
     try {
       const packs = this.getGeneratedStudyPacks().filter(p => p.id !== id);
       localStorage.setItem(STORAGE_KEYS.GENERATED_PACKS, JSON.stringify(packs));
-    } catch (e) {
-      console.warn('Storage deleteGeneratedStudyPack failed', e);
-    }
+    } catch {}
   },
 
   appendFlashcards(newCards: Flashcard[]): void {
@@ -838,9 +833,7 @@ export const storage = {
       const current = this.getFlashcards();
       const updated = [...newCards, ...current];
       this.saveFlashcards(updated);
-    } catch (e) {
-      console.warn('Storage appendFlashcards failed', e);
-    }
+    } catch {}
   },
 
   appendNote(newNote: SavedNote): void {
@@ -848,9 +841,7 @@ export const storage = {
       const current = this.getNotes();
       const updated = [newNote, ...current];
       this.saveNotes(updated);
-    } catch (e) {
-      console.warn('Storage appendNote failed', e);
-    }
+    } catch {}
   },
 
   getCurriculumProgress(): Record<string, 'mastered' | 'in_progress' | 'not_started'> {
@@ -865,9 +856,7 @@ export const storage = {
   saveCurriculumProgress(progress: Record<string, 'mastered' | 'in_progress' | 'not_started'>): void {
     try {
       localStorage.setItem(STORAGE_KEYS.CURRICULUM_PROGRESS, JSON.stringify(progress));
-    } catch (e) {
-      console.warn('Storage saveCurriculumProgress failed', e);
-    }
+    } catch {}
   },
 
   getTopicProgress(): Record<string, TopicStatus> {
@@ -882,9 +871,7 @@ export const storage = {
   saveTopicProgress(progress: Record<string, TopicStatus>): void {
     try {
       localStorage.setItem(STORAGE_KEYS.TOPIC_PROGRESS, JSON.stringify(progress));
-    } catch (e) {
-      console.warn('Storage saveTopicProgress failed', e);
-    }
+    } catch {}
   },
 
   getSavedGoals(): Record<string, GoalSnapshot> {
@@ -899,9 +886,7 @@ export const storage = {
   saveSavedGoals(goals: Record<string, GoalSnapshot>): void {
     try {
       localStorage.setItem(STORAGE_KEYS.SAVED_GOALS, JSON.stringify(goals));
-    } catch (e) {
-      console.warn('Storage saveSavedGoals failed', e);
-    }
+    } catch {}
   },
 
   clearAllData(): void {

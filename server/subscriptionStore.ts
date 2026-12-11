@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   SubscriptionTier,
@@ -25,7 +26,10 @@ import {
   EntitlementSummary,
 } from './payments/types.js';
 
-const DB_FILE_PATH = path.resolve(process.cwd(), 'data', 'subscriptions.json');
+const IS_SERVERLESS_LAMBDA = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const DB_FILE_PATH = IS_SERVERLESS_LAMBDA
+  ? path.join(os.tmpdir(), 'oryqen-subscriptions.json')
+  : path.resolve(process.cwd(), 'data', 'subscriptions.json');
 
 export const ALL_PRODUCT_IDS: ProductId[] = ['upsc', 'neet', 'jee', 'school'];
 const DEFAULT_FAMILY_DISCOUNT_PERCENT = 25; // 25% off two-account retail total
@@ -405,7 +409,7 @@ const DEFAULT_MERCHANT_CONFIG: MerchantPaymentConfig = {
   accountType: 'UPI Wallet & Linked Bank VPA',
   branchName: 'Online / MobiKwik UPI Network',
   qrImageUrl: '/assets/aistudio/Screenshot_20261104_205858_MobiKwik_885c48cb.jpg',
-  adminEmails: ['yashkhairnar77777@gmail.com'],
+  adminEmails: [],
   instructions: [
     'Open any UPI app on your phone (Google Pay, PhonePe, Paytm, BHIM, Cred, MobiKwik).',
     'Scan the verified MobiKwik Pocket QR code or pay to UPI ID: 9922321046@mbk.',
@@ -451,9 +455,14 @@ function getCurrentMonthKey(): string {
 
 export class SubscriptionStore {
   private db: DatabaseSchema;
+  private readonly dbFilePath: string;
   private adminSessions: Map<string, { email: string; expiresAt: number }> = new Map();
 
-  constructor() {
+  constructor(dbFilePath?: string) {
+    this.dbFilePath =
+      dbFilePath ||
+      (process.env.ORYQEN_DB_FILE_PATH || '').trim() ||
+      DB_FILE_PATH;
     this.db = {
       subscriptions: {},
       productSubscriptions: {},
@@ -475,13 +484,13 @@ export class SubscriptionStore {
 
   private initDatabase(): void {
     try {
-      const dataDir = path.dirname(DB_FILE_PATH);
+      const dataDir = path.dirname(this.dbFilePath);
       if (!fs.existsSync(dataDir)) {
         fs.mkdirSync(dataDir, { recursive: true });
       }
 
-      if (fs.existsSync(DB_FILE_PATH)) {
-        const raw = fs.readFileSync(DB_FILE_PATH, 'utf-8');
+      if (fs.existsSync(this.dbFilePath)) {
+        const raw = fs.readFileSync(this.dbFilePath, 'utf-8');
         const parsed = JSON.parse(raw);
 
         // Preserve every existing record without overwriting or deleting
@@ -535,13 +544,13 @@ export class SubscriptionStore {
 
   private saveDatabase(): void {
     try {
-      const dataDir = path.dirname(DB_FILE_PATH);
+      const dataDir = path.dirname(this.dbFilePath);
       if (!fs.existsSync(dataDir)) {
         fs.mkdirSync(dataDir, { recursive: true });
       }
-      const tmpPath = `${DB_FILE_PATH}.tmp`;
+      const tmpPath = `${this.dbFilePath}.tmp`;
       fs.writeFileSync(tmpPath, JSON.stringify(this.db, null, 2), 'utf-8');
-      fs.renameSync(tmpPath, DB_FILE_PATH);
+      fs.renameSync(tmpPath, this.dbFilePath);
     } catch (err) {
       console.warn('[SubscriptionStore] Failed to write database file:', err);
     }
@@ -558,11 +567,29 @@ export class SubscriptionStore {
     return 'school';
   }
 
-  // --- ADMIN AUTHENTICATION (NO HARDCODED SECRETS) ---
+  private hashSessionToken(token: string): string {
+    return crypto.createHash('sha256').update(token).digest('hex');
+  }
+
+  public getAdminAllowlist(): string[] {
+    const envRaw = (process.env.ADMIN_EMAILS || process.env.ORYQEN_ADMIN_EMAILS || '').trim();
+    if (!envRaw) return [];
+    return envRaw
+      .split(',')
+      .map(e => e.toLowerCase().trim())
+      .filter(e => e.length > 3 && e.includes('@'));
+  }
+
+  public isAdminAllowlistConfigured(): boolean {
+    return this.getAdminAllowlist().length > 0;
+  }
+
+  // --- ADMIN AUTHENTICATION (NO HARDCODED SECRETS OR ADMIN EMAILS) ---
   public getAdminAuthStatus(): {
     usesEnvPasscode: boolean;
     hasConfiguredPasscode: boolean;
     requiresBootstrap: boolean;
+    allowlistConfigured: boolean;
   } {
     const envPass = (process.env.ADMIN_PASSCODE || '').trim();
     const hasEnv = envPass.length > 0;
@@ -571,13 +598,29 @@ export class SubscriptionStore {
       usesEnvPasscode: hasEnv,
       hasConfiguredPasscode: hasEnv || hasClaimedHash,
       requiresBootstrap: !hasEnv && !hasClaimedHash,
+      allowlistConfigured: this.isAdminAllowlistConfigured(),
     };
   }
 
   public bootstrapAdminPasscode(
     passcode: string,
-    adminEmail?: string
+    adminEmail: string
   ): { success: boolean; error?: string } {
+    if (!this.isAdminAllowlistConfigured()) {
+      return {
+        success: false,
+        error: 'Server administrator allowlist is not configured.',
+      };
+    }
+
+    const cleanActor = (adminEmail || '').toLowerCase().trim();
+    if (!cleanActor || !this.isAuthorizedAdmin(cleanActor)) {
+      return {
+        success: false,
+        error: 'Unauthorized administrator account.',
+      };
+    }
+
     const status = this.getAdminAuthStatus();
     if (!status.requiresBootstrap) {
       return {
@@ -600,11 +643,11 @@ export class SubscriptionStore {
       salt,
       hash,
       claimedAt: Date.now(),
-      claimedByEmail: this.normalizeEmail(adminEmail || 'yashkhairnar77777@gmail.com'),
+      claimedByEmail: cleanActor,
     };
     this.logAdminAction(
       'admin_bootstrap',
-      adminEmail || 'yashkhairnar77777@gmail.com',
+      cleanActor,
       'First-run administrator passcode configured using scrypt hash'
     );
     this.saveDatabase();
@@ -631,24 +674,47 @@ export class SubscriptionStore {
     return false;
   }
 
-  public createAdminSession(email?: string): { token: string; expiresAt: number } {
-    const token = `adm_${crypto.randomBytes(24).toString('hex')}`;
-    const expiresAt = Date.now() + 12 * 3600 * 1000;
-    const adminEmail = this.normalizeEmail(email || 'yashkhairnar77777@gmail.com');
-    this.adminSessions.set(token, { email: adminEmail, expiresAt });
-    this.logAdminAction('admin_password_login', adminEmail, 'Administrator session issued');
+  public createAdminSession(email: string): { token: string; expiresAt: number } {
+    const cleanEmail = (email || '').toLowerCase().trim();
+    if (!cleanEmail || !this.isAuthorizedAdmin(cleanEmail)) {
+      throw new Error('Cannot create admin session for unauthorized account.');
+    }
+
+    // Prune expired sessions opportunistically
+    const now = Date.now();
+    for (const [k, s] of this.adminSessions.entries()) {
+      if (now >= s.expiresAt) this.adminSessions.delete(k);
+    }
+
+    const token = `adm_${crypto.randomBytes(32).toString('hex')}`;
+    const tokenHash = this.hashSessionToken(token);
+    const expiresAt = now + 12 * 3600 * 1000;
+    this.adminSessions.set(tokenHash, { email: cleanEmail, expiresAt });
+    this.logAdminAction('admin_password_login', cleanEmail, 'Administrator session issued');
     this.saveDatabase();
     return { token, expiresAt };
   }
 
   public getAdminSessionEmail(token?: string): string | null {
-    if (!token) return null;
-    const session = this.adminSessions.get(token);
+    if (!token || typeof token !== 'string') return null;
+    const trimmed = token.trim();
+    if (!trimmed.startsWith('adm_')) return null;
+
+    const tokenHash = this.hashSessionToken(trimmed);
+    const session = this.adminSessions.get(tokenHash);
     if (!session) return null;
-    if (Date.now() > session.expiresAt) {
-      this.adminSessions.delete(token);
+
+    if (Date.now() >= session.expiresAt) {
+      this.adminSessions.delete(tokenHash);
       return null;
     }
+
+    // Fail closed if allowlist is missing or admin was removed
+    if (!this.isAuthorizedAdmin(session.email)) {
+      this.adminSessions.delete(tokenHash);
+      return null;
+    }
+
     return session.email;
   }
 
@@ -656,13 +722,20 @@ export class SubscriptionStore {
     return this.getAdminSessionEmail(token) !== null;
   }
 
+  public revokeAdminSession(token?: string): boolean {
+    if (!token || typeof token !== 'string') return false;
+    const trimmed = token.trim();
+    if (!trimmed.startsWith('adm_')) return false;
+    return this.adminSessions.delete(this.hashSessionToken(trimmed));
+  }
+
   public isAuthorizedAdmin(email?: string): boolean {
-    if (!email) return false;
-    const clean = this.normalizeEmail(email);
-    const configuredAdmins = (this.db.merchantConfig.adminEmails || []).map(e =>
-      this.normalizeEmail(e)
-    );
-    return clean === 'yashkhairnar77777@gmail.com' || configuredAdmins.includes(clean);
+    if (!email || typeof email !== 'string') return false;
+    const clean = email.toLowerCase().trim();
+    if (!clean || !clean.includes('@')) return false;
+    const allowlist = this.getAdminAllowlist();
+    if (allowlist.length === 0) return false;
+    return allowlist.includes(clean);
   }
 
   // --- PLANS & PRODUCT CATALOG ---
@@ -710,8 +783,10 @@ export class SubscriptionStore {
 
     const oldM = plan.monthlyPrice;
     const oldY = plan.yearlyPrice;
-    plan.monthlyPrice = Math.max(0, Number(monthlyPrice) || 0);
-    plan.yearlyPrice = Math.max(0, Number(yearlyPrice) || 0);
+    const clampedM = Number.isFinite(monthlyPrice) ? Math.min(1_000_000, Math.max(0, Math.round(monthlyPrice))) : oldM;
+    const clampedY = Number.isFinite(yearlyPrice) ? Math.min(1_000_000, Math.max(0, Math.round(yearlyPrice))) : oldY;
+    plan.monthlyPrice = clampedM;
+    plan.yearlyPrice = clampedY;
 
     this.logAdminAction(
       'update_plan_price',
@@ -736,11 +811,11 @@ export class SubscriptionStore {
     const product = this.db.productPlans.find(p => p.id === productId);
     if (!product) return null;
 
-    if (typeof updates.monthlyPrice === 'number' && !Number.isNaN(updates.monthlyPrice)) {
-      product.monthlyPrice = Math.max(0, Math.round(updates.monthlyPrice));
+    if (typeof updates.monthlyPrice === 'number' && Number.isFinite(updates.monthlyPrice)) {
+      product.monthlyPrice = Math.min(1_000_000, Math.max(0, Math.round(updates.monthlyPrice)));
     }
-    if (typeof updates.yearlyPrice === 'number' && !Number.isNaN(updates.yearlyPrice)) {
-      product.yearlyPrice = Math.max(0, Math.round(updates.yearlyPrice));
+    if (typeof updates.yearlyPrice === 'number' && Number.isFinite(updates.yearlyPrice)) {
+      product.yearlyPrice = Math.min(1_000_000, Math.max(0, Math.round(updates.yearlyPrice)));
     }
     if (updates.freeLimits) {
       product.freeLimits = sanitizeLimits({ ...product.freeLimits, ...updates.freeLimits });
@@ -1455,7 +1530,7 @@ export class SubscriptionStore {
       };
     }
 
-    // Validate optional screenshot payload strictly
+    // Validate optional screenshot payload strictly with magic bytes
     if (data.screenshotBase64) {
       const isValidImg = /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(data.screenshotBase64);
       if (!isValidImg) {
@@ -1468,6 +1543,13 @@ export class SubscriptionStore {
         return {
           success: false,
           error: 'Payment screenshot exceeds the maximum 5 MB file limit.',
+        };
+      }
+      const imgCheckError = validateBase64ImageMagicBytes(data.screenshotBase64);
+      if (imgCheckError) {
+        return {
+          success: false,
+          error: imgCheckError,
         };
       }
     }
@@ -2034,56 +2116,98 @@ export class SubscriptionStore {
   // --- ADMIN ANALYTICS ---
   public getAdminAnalytics() {
     const now = Date.now();
-    const orders = this.db.paymentOrders;
     const requests = this.db.paymentRequests;
+    const todayKey = getCurrentDayKey();
+    const activeFamiliesList = this.db.familyMemberships.filter(
+      f => f.status === 'active' && f.expiresAt > now
+    );
 
-    const productStats = this.db.productPlans.map(plan => {
+    const perProduct = {} as Record<
+      ProductId,
+      {
+        name: string;
+        activeSubscribers: number;
+        familyCoveredSeats: number;
+        revenueInr: number;
+        aiRequestsToday: number;
+      }
+    >;
+
+    let activeDirectSubscriptions = 0;
+    const activeUsers = new Set<string>();
+
+    for (const pid of ALL_PRODUCT_IDS) {
+      const plan = this.db.productPlans.find(p => p.id === pid);
       let activeSubscribers = 0;
-      for (const userSubs of Object.values(this.db.productSubscriptions)) {
-        const rec = userSubs[plan.id];
+
+      for (const [userKey, userSubs] of Object.entries(this.db.productSubscriptions)) {
+        const rec = userSubs[pid];
         if (rec && rec.status === 'active' && rec.tier === 'premium' && (rec.expiresAt === 0 || rec.expiresAt > now)) {
           activeSubscribers += 1;
+          activeDirectSubscriptions += 1;
+          activeUsers.add(userKey);
         }
       }
+
+      let familyCoveredSeats = 0;
+      for (const fam of activeFamiliesList) {
+        if (fam.productIds.includes(pid)) {
+          familyCoveredSeats += fam.memberEmail ? 2 : 1;
+        }
+      }
+
       const revenueInr = requests
-        .filter(
-          r =>
-            r.status === 'approved' &&
-            (r.approvedProductIds?.includes(plan.id) || (plan.id === 'school' && !r.approvedProductIds))
-        )
-        .reduce((sum, r) => sum + (Number(r.amount) || 0) / Math.max(1, r.approvedProductIds?.length || 1), 0);
+        .filter(r => {
+          if (r.status !== 'approved') return false;
+          const prods =
+            r.approvedProductIds && r.approvedProductIds.length > 0
+              ? r.approvedProductIds
+              : r.productIds && r.productIds.length > 0
+              ? r.productIds
+              : (['school'] as ProductId[]);
+          return prods.includes(pid);
+        })
+        .reduce((sum, r) => {
+          const prods =
+            r.approvedProductIds && r.approvedProductIds.length > 0
+              ? r.approvedProductIds
+              : r.productIds && r.productIds.length > 0
+              ? r.productIds
+              : (['school'] as ProductId[]);
+          return sum + (Number(r.amount) || 0) / Math.max(1, prods.length);
+        }, 0);
 
-      return {
-        productId: plan.id,
-        productName: plan.name,
-        activeSubscribers,
-        estimatedRevenueInr: Math.round(revenueInr),
-      };
-    });
-
-    const activeFamilies = this.db.familyMemberships.filter(
-      f => f.status === 'active' && f.expiresAt > now
-    ).length;
-
-    const trackedUsersCount = Object.keys(this.db.usageCounters).length;
-    const todayKey = getCurrentDayKey();
-    let totalAiRequestsToday = 0;
-    for (const u of Object.values(this.db.usageCounters)) {
-      if (u.dayKey === todayKey) {
-        for (const pUsage of Object.values(u.dailyByProduct)) {
-          totalAiRequestsToday += pUsage.aiRequests || 0;
+      let aiRequestsToday = 0;
+      for (const u of Object.values(this.db.usageCounters)) {
+        if (u.dayKey === todayKey) {
+          aiRequestsToday += u.dailyByProduct?.[pid]?.aiRequests || 0;
         }
       }
+
+      perProduct[pid] = {
+        name: plan?.name || pid.toUpperCase(),
+        activeSubscribers,
+        familyCoveredSeats,
+        revenueInr: Math.round(revenueInr),
+        aiRequestsToday,
+      };
     }
 
+    const totalRevenueInr = Math.round(
+      requests
+        .filter(r => r.status === 'approved')
+        .reduce((sum, r) => sum + (Number(r.amount) || 0), 0)
+    );
+
     return {
-      productStats,
-      activeFamilies,
-      totalOrders: orders.length,
-      pendingRequests: requests.filter(r => r.status === 'pending').length,
-      approvedRequests: requests.filter(r => r.status === 'approved').length,
-      trackedUsersCount,
-      totalAiRequestsToday,
+      totalUsersWithSubscriptions: activeUsers.size,
+      activeDirectSubscriptions,
+      activeFamilies: activeFamiliesList.length,
+      pendingPayments: requests.filter(r => r.status === 'pending').length,
+      approvedPayments: requests.filter(r => r.status === 'approved').length,
+      rejectedPayments: requests.filter(r => r.status === 'rejected').length,
+      totalRevenueInr,
+      perProduct,
     };
   }
 
@@ -2131,23 +2255,63 @@ export class SubscriptionStore {
       return { success: false, error: `Coupon code '${cleanCode}' already exists.` };
     }
 
+    const allowedTypes: Coupon['type'][] = [
+      'free_plus',
+      'free_pro',
+      'percent_discount',
+      'fixed_discount',
+      'custom_duration',
+    ];
+    if (!allowedTypes.includes(data.type)) {
+      return { success: false, error: 'Unsupported coupon type.' };
+    }
+    const allowedCategories: Coupon['category'][] = ['FRIEND', 'PROMOTIONAL', 'PARTNER', 'STUDENT'];
+    const cleanCategory = allowedCategories.includes(data.category) ? data.category : 'PROMOTIONAL';
+    const rawDiscount = Number(data.discountValue);
+    const safeDiscount = Number.isFinite(rawDiscount)
+      ? data.type === 'percent_discount'
+        ? Math.min(100, Math.max(0, Math.round(rawDiscount)))
+        : Math.min(100_000, Math.max(0, Math.round(rawDiscount)))
+      : 0;
+    const rawDuration = Number(data.durationDays);
+    const safeDuration = Number.isFinite(rawDuration)
+      ? Math.min(3650, Math.max(1, Math.round(rawDuration)))
+      : 30;
+    const rawMaxRedemptions = Number(data.maxRedemptions);
+    const safeMaxRedemptions = Number.isFinite(rawMaxRedemptions)
+      ? Math.min(1_000_000, Math.max(1, Math.round(rawMaxRedemptions)))
+      : 1000;
+    const rawPerStudentLimit = Number(data.perStudentLimit);
+    const safePerStudentLimit = Number.isFinite(rawPerStudentLimit)
+      ? Math.min(100, Math.max(1, Math.round(rawPerStudentLimit)))
+      : 1;
+
     const now = Date.now();
     const newCoupon: Coupon = {
       id: `cpn-${now}-${crypto.randomBytes(2).toString('hex')}`,
       code: cleanCode,
       type: data.type,
-      category: data.category || 'PROMOTIONAL',
-      discountValue: Math.max(0, data.discountValue),
-      durationDays: Math.max(1, data.durationDays || 30),
-      targetPlan: data.targetPlan,
-      applicableProducts: data.applicableProducts,
-      maxRedemptions: data.maxRedemptions || 1000,
+      category: cleanCategory,
+      discountValue: safeDiscount,
+      durationDays: safeDuration,
+      targetPlan: data.targetPlan === 'plus' || data.targetPlan === 'pro' ? data.targetPlan : undefined,
+      applicableProducts: Array.isArray(data.applicableProducts)
+        ? data.applicableProducts.filter((p): p is ProductId =>
+            p === 'upsc' || p === 'neet' || p === 'jee' || p === 'school'
+          )
+        : undefined,
+      maxRedemptions: safeMaxRedemptions,
       redemptionCount: 0,
-      perStudentLimit: data.perStudentLimit || 1,
-      startDate: data.startDate || now,
-      expiryDate: data.expiryDate || now + 180 * 86400000,
+      perStudentLimit: safePerStudentLimit,
+      startDate: typeof data.startDate === 'number' && Number.isFinite(data.startDate) ? data.startDate : now,
+      expiryDate:
+        typeof data.expiryDate === 'number' && Number.isFinite(data.expiryDate)
+          ? data.expiryDate
+          : now + 180 * 86400000,
       isActive: true,
-      description: data.description?.trim() || `${data.type.replace('_', ' ')} coupon`,
+      description:
+        (typeof data.description === 'string' ? data.description.trim().slice(0, 240) : '') ||
+        `${data.type.replace('_', ' ')} coupon`,
       createdAt: now,
       createdBy: data.adminEmail,
     };
@@ -2409,9 +2573,42 @@ export class SubscriptionStore {
     config: Partial<MerchantPaymentConfig>,
     adminEmail: string
   ): MerchantPaymentConfig {
+    const cleanText = (val: unknown, fallback: string, maxLen = 200): string =>
+      typeof val === 'string' && val.trim() ? val.trim().slice(0, maxLen) : fallback;
+    const cleanOptText = (val: unknown, fallback?: string, maxLen = 200): string | undefined =>
+      typeof val === 'string' && val.trim() ? val.trim().slice(0, maxLen) : fallback;
+
+    const current = this.db.merchantConfig;
+    let nextQrImage = current.qrImageUrl;
+    if (typeof config.qrImageUrl === 'string' && config.qrImageUrl.trim()) {
+      const candidateQr = config.qrImageUrl.trim();
+      if (
+        candidateQr.startsWith('/') ||
+        /^https:\/\//i.test(candidateQr) ||
+        /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(candidateQr)
+      ) {
+        nextQrImage = candidateQr.slice(0, 7 * 1024 * 1024);
+      }
+    }
+
+    const cleanInstructions = Array.isArray(config.instructions)
+      ? config.instructions
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .slice(0, 12)
+          .map(item => item.trim().slice(0, 300))
+      : current.instructions;
+
     this.db.merchantConfig = {
-      ...this.db.merchantConfig,
-      ...config,
+      ...current,
+      merchantUpiId: cleanText(config.merchantUpiId, current.merchantUpiId, 120),
+      merchantName: cleanText(config.merchantName, current.merchantName, 120),
+      merchantBank: cleanOptText(config.merchantBank, current.merchantBank, 120),
+      accountNumber: cleanOptText(config.accountNumber, current.accountNumber, 64),
+      ifscCode: cleanOptText(config.ifscCode, current.ifscCode, 32),
+      accountType: cleanOptText(config.accountType, current.accountType, 120),
+      branchName: cleanOptText(config.branchName, current.branchName, 120),
+      qrImageUrl: nextQrImage,
+      instructions: cleanInstructions,
     };
 
     this.logAdminAction(
@@ -2465,6 +2662,68 @@ function sanitizeLimits(input: ProductUsageLimits): ProductUsageLimits {
     storageLimitMb: clamp(input.storageLimitMb, 25, 10000),
     pdfAnalysisPageLimit: clamp(input.pdfAnalysisPageLimit, 5, 1000),
   };
+}
+
+export function validateBase64ImageMagicBytes(
+  rawInput: string,
+  declaredMime?: string
+): string | null {
+  if (!rawInput || typeof rawInput !== 'string') {
+    return 'Valid image data is required.';
+  }
+
+  let base64Payload = rawInput.trim();
+  const dataUriMatch = base64Payload.match(/^data:([^;]+);base64,(.+)$/i);
+  if (dataUriMatch) {
+    const uriMime = dataUriMatch[1].toLowerCase();
+    if (!/^image\/(png|jpeg|jpg|webp|gif)$/.test(uriMime)) {
+      return 'Unsupported image format. Please upload PNG, JPEG, or WebP.';
+    }
+    base64Payload = dataUriMatch[2].trim();
+  } else if (declaredMime && !/^image\/(png|jpeg|jpg|webp|gif)$/i.test(declaredMime)) {
+    return 'Unsupported image format. Please upload PNG, JPEG, or WebP.';
+  }
+
+  // Strip whitespace and inspect leading decoded bytes
+  const cleanB64 = base64Payload.replace(/\s+/g, '');
+  if (!cleanB64 || cleanB64.length < 16 || !/^[A-Za-z0-9+/=]+$/.test(cleanB64.slice(0, 64))) {
+    return 'Invalid base64 image encoding.';
+  }
+
+  const headerBuf = Buffer.from(cleanB64.slice(0, 64), 'base64');
+  if (headerBuf.length < 8) {
+    return 'Corrupted or incomplete image file.';
+  }
+
+  const headUtf8 = headerBuf.toString('utf-8').toLowerCase();
+  if (headUtf8.includes('<svg') || headUtf8.includes('<html') || headUtf8.includes('<script') || headUtf8.includes('<!doctype')) {
+    return 'Active markup/SVG uploads are blocked for security.';
+  }
+
+  const isPng =
+    headerBuf[0] === 0x89 &&
+    headerBuf[1] === 0x50 &&
+    headerBuf[2] === 0x4e &&
+    headerBuf[3] === 0x47;
+  const isJpeg =
+    headerBuf[0] === 0xff &&
+    headerBuf[1] === 0xd8 &&
+    headerBuf[2] === 0xff;
+  const isGif =
+    headerBuf[0] === 0x47 &&
+    headerBuf[1] === 0x49 &&
+    headerBuf[2] === 0x46 &&
+    headerBuf[3] === 0x38;
+  const isWebp =
+    headerBuf.length >= 12 &&
+    headerBuf.slice(0, 4).toString('ascii') === 'RIFF' &&
+    headerBuf.slice(8, 12).toString('ascii') === 'WEBP';
+
+  if (!isPng && !isJpeg && !isGif && !isWebp) {
+    return 'Invalid image signature. Only real PNG, JPEG, GIF, and WebP images are accepted.';
+  }
+
+  return null;
 }
 
 export const subscriptionStore = new SubscriptionStore();

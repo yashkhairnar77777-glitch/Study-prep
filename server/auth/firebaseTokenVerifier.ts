@@ -21,22 +21,35 @@ declare global {
 const FIREBASE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
-let cachedProjectId: string | null = null;
-function getFirebaseProjectId(): string {
-  if (cachedProjectId) return cachedProjectId;
+function readConfigProjectId(): string | null {
   try {
-    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    const configPath = process.env.FIREBASE_APPLET_CONFIG_PATH
+      ? path.resolve(process.env.FIREBASE_APPLET_CONFIG_PATH)
+      : path.resolve(process.cwd(), 'firebase-applet-config.json');
     if (fs.existsSync(configPath)) {
       const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-      if (parsed?.projectId && parsed.projectId !== 'remixed-project-id') {
-        cachedProjectId = String(parsed.projectId);
-        return cachedProjectId;
+      if (
+        typeof parsed?.projectId === 'string' &&
+        parsed.projectId.trim() &&
+        parsed.projectId.trim() !== 'remixed-project-id'
+      ) {
+        return parsed.projectId.trim();
       }
     }
   } catch (err) {
     console.warn('[FirebaseTokenVerifier] Could not read firebase-applet-config.json:', err);
   }
-  return process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0236930245';
+  return null;
+}
+
+export function getFirebaseProjectId(): string | null {
+  const envProjectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
+  if (envProjectId) return envProjectId;
+  return readConfigProjectId();
+}
+
+export function isFirebaseVerificationConfigured(): boolean {
+  return Boolean(getFirebaseProjectId());
 }
 
 interface CertCache {
@@ -102,13 +115,15 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
   if (header.alg !== 'RS256' || !header.kid) return null;
 
   const projectId = getFirebaseProjectId();
+  if (!projectId) return null;
   const nowSec = Math.floor(Date.now() / 1000);
 
   if (payload.aud !== projectId) return null;
   if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
   if (typeof payload.sub !== 'string' || !payload.sub || payload.sub.length > 128) return null;
-  if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 30) return null;
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
   if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
+  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) return null;
 
   const certs = await getGooglePublicCerts();
   const pem = certs[header.kid];

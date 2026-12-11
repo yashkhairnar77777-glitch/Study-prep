@@ -30,8 +30,7 @@ export async function requestBrowserNotificationPermission(): Promise<Notificati
   try {
     const permission = await Notification.requestPermission();
     return permission;
-  } catch (err) {
-    console.warn('[Notification API] Request permission error:', err);
+  } catch {
     return Notification.permission;
   }
 }
@@ -49,9 +48,7 @@ export function getNotificationPreferences(): NotificationPreferences {
 export function saveNotificationPreferences(prefs: NotificationPreferences): void {
   try {
     localStorage.setItem(STORAGE_KEYS.PREFERENCES, JSON.stringify(prefs));
-  } catch (err) {
-    console.warn('[Notification API] Failed to save preferences:', err);
-  }
+  } catch {}
 }
 
 export function getNotificationHistory(): AppNotification[] {
@@ -67,9 +64,7 @@ export function getNotificationHistory(): AppNotification[] {
 export function saveNotificationHistory(history: AppNotification[]): void {
   try {
     localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(history.slice(0, 40)));
-  } catch (err) {
-    console.warn('[Notification API] Failed to save history:', err);
-  }
+  } catch {}
 }
 
 export function addNotificationToHistory(notif: Omit<AppNotification, 'id' | 'timestamp' | 'read'>): AppNotification {
@@ -99,9 +94,7 @@ export function markAllNotificationsAsRead(): void {
 export function clearNotificationHistory(): void {
   try {
     localStorage.removeItem(STORAGE_KEYS.HISTORY);
-  } catch (err) {
-    console.warn('[Notification API] Failed to clear history:', err);
-  }
+  } catch {}
 }
 
 export function playNotificationSound(): void {
@@ -198,9 +191,7 @@ export function sendBrowserNotification(
         }
         browserNotif.close();
       };
-    } catch (err) {
-      console.warn('[Notification API] Notification creation error:', err);
-    }
+    } catch {}
   }
 
   return savedRecord;

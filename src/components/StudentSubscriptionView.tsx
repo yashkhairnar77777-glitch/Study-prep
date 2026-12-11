@@ -54,27 +54,37 @@ export const StudentSubscriptionView: React.FC<StudentSubscriptionViewProps> = (
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [targetProductIds, setTargetProductIds] = useState<ProductId[]>([activeProductId]);
 
-  const studentEmail = userProfile.email || 'student@oryqen.ai';
+  const studentEmail = (userProfile.email || '').trim();
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const [entRes, requestsRes, catalogRes] = await Promise.all([
-        subscriptionService.getEntitlements(studentEmail, activeProductId),
-        subscriptionService.getMyRequests(studentEmail),
+      const [entResult, reqResult, catResult] = await Promise.allSettled([
+        subscriptionService.getEntitlements(studentEmail || undefined, activeProductId),
+        subscriptionService.getMyRequests(studentEmail || undefined),
         subscriptionService.getBillingCatalog(),
       ]);
 
-      setEntitlements(entRes.entitlements);
-      setRequests(requestsRes.requests);
-      setOrders(requestsRes.orders || []);
-      setRedemptions(requestsRes.redemptions);
-      setAllPlans(catalogRes.legacyPlans || []);
-      setProductPlans(catalogRes.products || []);
-      setFamilyDiscountPercent(catalogRes.familyDiscountPercent ?? 25);
-      setMerchantConfig(catalogRes.merchantConfig as MerchantPaymentConfig);
-    } catch (err) {
-      console.warn('Failed to load subscription dashboard data:', err);
+      if (entResult.status === 'fulfilled') {
+        setEntitlements(entResult.value.entitlements);
+      }
+      if (reqResult.status === 'fulfilled') {
+        setRequests(reqResult.value.requests);
+        setOrders(reqResult.value.orders || []);
+        setRedemptions(reqResult.value.redemptions);
+      } else {
+        setRequests([]);
+        setOrders([]);
+        setRedemptions([]);
+      }
+      if (catResult.status === 'fulfilled') {
+        setAllPlans(catResult.value.legacyPlans || []);
+        setProductPlans(catResult.value.products || []);
+        setFamilyDiscountPercent(catResult.value.familyDiscountPercent ?? 25);
+        setMerchantConfig(catResult.value.merchantConfig as MerchantPaymentConfig);
+      }
+    } catch {
+      // Handled by empty entitlement/request state
     } finally {
       setLoading(false);
     }
@@ -154,7 +164,10 @@ export const StudentSubscriptionView: React.FC<StudentSubscriptionViewProps> = (
               My Subscription & Quotas
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-              Account: <strong className="text-slate-800 dark:text-slate-200">{studentEmail}</strong>
+              Account:{' '}
+              <strong className="text-slate-800 dark:text-slate-200">
+                {studentEmail || 'Guest Session (Local)'}
+              </strong>
             </p>
           </div>
 

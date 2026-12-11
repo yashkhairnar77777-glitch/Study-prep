@@ -119,12 +119,18 @@ export class StudyService {
       primaryGoal?: string;
     }
   ): string {
-    const studentGrade = extra?.selectedClass || grade || 'High School / General Learner';
-    const studentSubject = subject || 'General Studies';
-    const studentLanguage = language || 'English';
-    const explanationStyle = style || 'step_by_step';
-    const studentName = extra?.studentName || 'Student';
-    const goal = extra?.primaryGoal || 'exam_prep';
+    const sanitizePromptField = (val: string | undefined, fallback: string, maxLen = 80): string => {
+      if (!val || typeof val !== 'string') return fallback;
+      const cleaned = val.replace(/[\r\n\t\u0000-\u001f]+/g, ' ').trim().slice(0, maxLen);
+      return cleaned || fallback;
+    };
+
+    const studentGrade = sanitizePromptField(extra?.selectedClass || grade, 'High School / General Learner', 80);
+    const studentSubject = sanitizePromptField(subject, 'General Studies', 80);
+    const studentLanguage = sanitizePromptField(language, 'English', 40);
+    const explanationStyle = sanitizePromptField(style, 'step_by_step', 40);
+    const studentName = sanitizePromptField(extra?.studentName, 'Student', 60);
+    const goal = sanitizePromptField(extra?.primaryGoal, 'exam_prep', 40);
 
     let styleInstruction = '';
     switch (explanationStyle) {
@@ -155,10 +161,10 @@ export class StudyService {
 
     let levelContext = `Education Level: ${studentGrade}`;
     if (extra?.collegeCourse) {
-      levelContext += ` (Field/Degree: ${extra.collegeCourse})`;
+      levelContext += ` (Field/Degree: ${sanitizePromptField(extra.collegeCourse, '', 80)})`;
     }
     if (extra?.competitiveExamCategory) {
-      levelContext += ` (Target Exam: ${extra.competitiveExamCategory})`;
+      levelContext += ` (Target Exam: ${sanitizePromptField(extra.competitiveExamCategory, '', 80)})`;
     }
 
     return `You are ORYQEN STUDY AI, an expert, patient, and precise educational companion for students.
@@ -220,10 +226,10 @@ PEDAGOGICAL & ACCURACY RULES:
       }
     );
 
-    // Filter and sanitize incoming messages
+    // Filter and sanitize incoming messages: never trust client-supplied 'system' role
     const sanitizedMessages = (payload.messages || []).slice(-15).map(m => ({
-      role: m.role,
-      content: String(m.content).slice(0, 8000),
+      role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+      content: String(m.content || '').slice(0, 8000),
     }));
 
     const fullMessages = [

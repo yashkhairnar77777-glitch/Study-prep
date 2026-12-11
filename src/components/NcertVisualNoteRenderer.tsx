@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import katex from 'katex';
+import DOMPurify from 'dompurify';
 import 'katex/dist/katex.min.css';
 import {
   BookOpen,
@@ -26,6 +27,7 @@ import {
   Share2,
 } from 'lucide-react';
 import { SubjectCategory } from '../types';
+import { copyToClipboard } from '../lib/clipboard';
 
 interface NcertVisualNoteRendererProps {
   title: string;
@@ -73,7 +75,9 @@ export const NcertVisualNoteRenderer: React.FC<NcertVisualNoteRendererProps> = (
       if (part.startsWith('$$') && part.endsWith('$$')) {
         const math = part.slice(2, -2).trim();
         try {
-          const html = katex.renderToString(math, { displayMode: true, throwOnError: false });
+          const html = DOMPurify.sanitize(
+            katex.renderToString(math, { displayMode: true, throwOnError: false, trust: false })
+          );
           return (
             <div
               key={idx}
@@ -87,7 +91,9 @@ export const NcertVisualNoteRenderer: React.FC<NcertVisualNoteRendererProps> = (
       } else if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {
         const math = part.slice(1, -1).trim();
         try {
-          const html = katex.renderToString(math, { displayMode: false, throwOnError: false });
+          const html = DOMPurify.sanitize(
+            katex.renderToString(math, { displayMode: false, throwOnError: false, trust: false })
+          );
           return (
             <span
               key={idx}
@@ -340,7 +346,7 @@ export const NcertVisualNoteRenderer: React.FC<NcertVisualNoteRendererProps> = (
   };
 
   const handleCopyNote = () => {
-    navigator.clipboard.writeText(`${title}\n\n${content}`);
+    void copyToClipboard(`${title}\n\n${content}`);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };

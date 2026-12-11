@@ -34,14 +34,15 @@ export const MockTestView: React.FC<MockTestViewProps> = ({
 }) => {
   // Flatten all questions across sections
   const allQuestions: ExamQuestion[] = useMemo(() => {
-    return paper.sections.flatMap(s => s.questions);
+    return (paper?.sections || []).flatMap(s => (Array.isArray(s?.questions) ? s.questions : []));
   }, [paper]);
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [viewMode, setViewMode] = useState<'single' | 'full'>('single');
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [markedForReview, setMarkedForReview] = useState<Set<string>>(new Set());
-  const [timeLeftSeconds, setTimeLeftSeconds] = useState(paper.durationMinutes * 60);
+  const safeDurationMinutes = Math.max(1, paper?.durationMinutes || 30);
+  const [timeLeftSeconds, setTimeLeftSeconds] = useState(safeDurationMinutes * 60);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [isConfirmingSubmit, setIsConfirmingSubmit] = useState(false);
   const [evaluatingSubjectives, setEvaluatingSubjectives] = useState(false);
@@ -49,21 +50,21 @@ export const MockTestView: React.FC<MockTestViewProps> = ({
 
   // Timer countdown
   useEffect(() => {
-    if (isSubmitted || timeLeftSeconds <= 0) return;
+    if (isSubmitted || allQuestions.length === 0 || timeLeftSeconds <= 0) return;
 
     const interval = setInterval(() => {
-      setTimeLeftSeconds(prev => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          handleSubmitTest(); // auto-submit on timeout
-          return 0;
-        }
-        return prev - 1;
-      });
+      setTimeLeftSeconds(prev => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [isSubmitted, timeLeftSeconds]);
+  }, [isSubmitted, allQuestions.length, timeLeftSeconds]);
+
+  // Auto-submit cleanly on timeout outside state updater
+  useEffect(() => {
+    if (!isSubmitted && timeLeftSeconds === 0 && allQuestions.length > 0) {
+      void handleSubmitTest();
+    }
+  }, [isSubmitted, timeLeftSeconds, allQuestions.length]);
 
   const formatTime = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -194,6 +195,27 @@ export const MockTestView: React.FC<MockTestViewProps> = ({
   };
 
   const answeredCount = Object.keys(answers).filter(k => answers[k]?.trim()).length;
+
+  if (allQuestions.length === 0) {
+    return (
+      <div className="h-full flex items-center justify-center bg-slate-900 text-slate-100 p-6">
+        <div className="max-w-md w-full rounded-2xl border border-slate-700 bg-slate-800/60 p-6 text-center space-y-3">
+          <HelpCircle className="h-8 w-8 text-amber-400 mx-auto" />
+          <h2 className="font-display text-lg font-bold text-white">No questions found in this exam</h2>
+          <p className="text-xs text-slate-400">
+            Please return to Exam Generator to create a fresh mock test paper.
+          </p>
+          <button
+            type="button"
+            onClick={onExitTest}
+            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white cursor-pointer"
+          >
+            Back to Workspace
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-full overflow-y-auto bg-slate-900 text-slate-100 p-4 sm:p-6 md:p-8">

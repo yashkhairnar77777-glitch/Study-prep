@@ -33,6 +33,7 @@ import {
 } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { api } from '../lib/api';
+import { copyToClipboard } from '../lib/clipboard';
 
 export const NCERT_EXPLORING_SOCIETY_CHAPTERS = [
   { id: 'ch-1', number: 1, theme: 'Theme A: India and the World', name: 'Locating Places on the Earth', topics: 'Globe, Latitudes, Longitudes, Equator, Prime Meridian, IST (+5:30), Grid Coordinates' },
@@ -288,7 +289,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
       };
 
       recognition.onerror = (e: any) => {
-        console.warn('Speech recognition error in ChatView:', e);
         setIsListening(false);
         setInterimTranscript('');
         playSpeechChime('stop');
@@ -312,8 +312,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       recognitionRef.current = recognition;
       recognition.start();
-    } catch (err: any) {
-      console.error('Failed to start speech recognition:', err);
+    } catch {
       setIsListening(false);
       playSpeechChime('stop');
       showNotification('Could not start microphone dictation.');
@@ -396,7 +395,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleCopy = (id: string, text: string) => {
-    navigator.clipboard.writeText(text);
+    void copyToClipboard(text);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
   };
@@ -456,7 +455,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         selectedClass: profile.selectedClass,
         collegeCourse: profile.collegeCourse,
         competitiveExamCategory: profile.competitiveExamCategory,
-        studentName: profile.name,
         primaryGoal: profile.primaryGoal,
         subject: conversation.subject,
         language: conversation.language,
@@ -481,7 +479,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         messages: [...newMessages, assistantMessage],
       });
     } catch (err: any) {
-      console.error('Chat error:', err);
       const errorMessage: ChatMessage = {
         id: `msg-err-${Date.now()}`,
         role: 'assistant',

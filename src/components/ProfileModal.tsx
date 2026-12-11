@@ -107,45 +107,82 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const applyCloudDataForUser = (cloudData: Awaited<ReturnType<typeof loadFromFirestore>>) => {
+    if (!cloudData) return;
+    if (Array.isArray(cloudData.notes)) {
+      storage.saveNotes(cloudData.notes);
+    }
+    if (Array.isArray(cloudData.flashcards)) {
+      storage.saveFlashcards(cloudData.flashcards);
+    }
+    if (Array.isArray(cloudData.mockTests)) {
+      storage.saveMockTests(cloudData.mockTests);
+    }
+    if (Array.isArray(cloudData.tasks)) {
+      storage.saveTasks(cloudData.tasks);
+    }
+    if (Array.isArray(cloudData.conversations)) {
+      storage.saveConversations(cloudData.conversations);
+    }
+    if (cloudData.topicProgress && typeof cloudData.topicProgress === 'object') {
+      storage.saveTopicProgress(cloudData.topicProgress);
+    }
+    if (cloudData.goalSnapshots && typeof cloudData.goalSnapshots === 'object') {
+      storage.saveSavedGoals(cloudData.goalSnapshots);
+    }
+  };
+
   const handleGoogleAuth = async () => {
     setAuthLoading(true);
     setErrorMessage(null);
     try {
       const user = await signInWithGoogle();
       if (user) {
+        const isSwitchingAccount = Boolean(profile.userId && profile.userId !== user.uid);
+        if (isSwitchingAccount) {
+          storage.clearUserSessionData();
+        }
+
         // Load existing cloud data if available
         const cloudData = await loadFromFirestore(user.uid);
+        const baseProfile = isSwitchingAccount ? storage.getProfile() : profile;
 
         const updated: UserProfile = {
-          ...profile,
+          ...baseProfile,
           userId: user.uid,
-          name: user.displayName || profile.name || 'Scholar',
+          name: user.displayName || baseProfile.name || 'Scholar',
           email: user.email || undefined,
           avatarUrl: user.photoURL || undefined,
           authProvider: 'google',
+          isOnboarded: true,
           ...(cloudData?.profile || {}),
         };
 
         setName(updated.name);
         storage.saveProfile(updated);
+        if (cloudData) {
+          applyCloudDataForUser(cloudData);
+        }
         onSaveProfile(updated);
+        onDataImported();
 
-        // Sync local study state to Firestore
-        await syncToFirestore(user.uid, {
-          profile: updated,
-          notes: storage.getNotes(),
-          flashcards: storage.getFlashcards(),
-          mockTests: storage.getMockTests(),
-          tasks: storage.getTasks(),
-          conversations: storage.getConversations(),
-        });
+        // Sync state to Firestore only after ensuring no foreign account data exists
+        if (!isSwitchingAccount || !cloudData) {
+          await syncToFirestore(user.uid, {
+            profile: updated,
+            notes: storage.getNotes(),
+            flashcards: storage.getFlashcards(),
+            mockTests: storage.getMockTests(),
+            tasks: storage.getTasks(),
+            conversations: storage.getConversations(),
+          });
+        }
 
         setStatusMessage(`Signed in with Google as ${user.displayName || user.email}!`);
         setTimeout(() => setStatusMessage(null), 4000);
       }
     } catch (err: any) {
-      console.error('Google sign-in error:', err);
-      setErrorMessage(err.message || 'Google sign-in failed. Please try again.');
+      setErrorMessage(err?.message || 'Google sign-in failed. Please try again.');
     } finally {
       setAuthLoading(false);
     }
@@ -168,31 +205,44 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         user = await signInWithEmail(emailInput.trim(), passwordInput);
       }
 
+      const isSwitchingAccount = Boolean(profile.userId && profile.userId !== user.uid);
+      if (isSwitchingAccount) {
+        storage.clearUserSessionData();
+      }
+
       const cloudData = await loadFromFirestore(user.uid);
+      const baseProfile = isSwitchingAccount ? storage.getProfile() : profile;
 
       const updated: UserProfile = {
-        ...profile,
+        ...baseProfile,
         userId: user.uid,
-        name: user.displayName || name.trim() || 'Scholar',
+        name: user.displayName || name.trim() || baseProfile.name || 'Scholar',
         email: user.email || emailInput.trim(),
         avatarUrl: user.photoURL || undefined,
         authProvider: 'local',
+        isOnboarded: true,
         ...(cloudData?.profile || {}),
       };
 
       setName(updated.name);
       storage.saveProfile(updated);
+      if (cloudData) {
+        applyCloudDataForUser(cloudData);
+      }
       onSaveProfile(updated);
+      onDataImported();
 
       // Sync state to Firestore
-      await syncToFirestore(user.uid, {
-        profile: updated,
-        notes: storage.getNotes(),
-        flashcards: storage.getFlashcards(),
-        mockTests: storage.getMockTests(),
-        tasks: storage.getTasks(),
-        conversations: storage.getConversations(),
-      });
+      if (!isSwitchingAccount || !cloudData) {
+        await syncToFirestore(user.uid, {
+          profile: updated,
+          notes: storage.getNotes(),
+          flashcards: storage.getFlashcards(),
+          mockTests: storage.getMockTests(),
+          tasks: storage.getTasks(),
+          conversations: storage.getConversations(),
+        });
+      }
 
       setStatusMessage(
         authMode === 'signup'
@@ -202,8 +252,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       setShowPasswordForm(false);
       setTimeout(() => setStatusMessage(null), 4000);
     } catch (err: any) {
-      console.error('Email auth error:', err);
-      setErrorMessage(err.message || 'Authentication failed. Please verify credentials.');
+      setErrorMessage(err?.message || 'Authentication failed. Please verify credentials.');
     } finally {
       setAuthLoading(false);
     }
@@ -222,7 +271,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       setStatusMessage(`Password reset link sent to ${emailInput.trim()}! Check your inbox.`);
       setTimeout(() => setStatusMessage(null), 5000);
     } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to send password reset email.');
+      setErrorMessage(err?.message || 'Failed to send password reset email.');
     } finally {
       setAuthLoading(false);
     }
@@ -244,7 +293,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       setStatusMessage('All study notes, flashcards & progress synced to Google Firestore!');
       setTimeout(() => setStatusMessage(null), 3000);
     } catch (err: any) {
-      setErrorMessage(err.message || 'Cloud sync failed.');
+      setErrorMessage(err?.message || 'Cloud sync failed.');
     } finally {
       setSyncingCloud(false);
     }
@@ -253,9 +302,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const handleSignOut = async () => {
     try {
       await signOutUser();
-    } catch (e) {
-      console.warn('Sign out warning:', e);
-    }
+    } catch {}
     onLogout();
   };
 
@@ -301,7 +348,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     onSaveProfile(updated);
 
     if (profile.userId) {
-      syncToFirestore(profile.userId, { profile: updated }).catch(console.warn);
+      syncToFirestore(profile.userId, { profile: updated }).catch(() => {});
     }
 
     setStatusMessage('Profile preferences saved!');

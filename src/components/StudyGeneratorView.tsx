@@ -43,6 +43,7 @@ import {
   AlertTriangle,
   Lightbulb,
 } from 'lucide-react';
+import { copyToClipboard } from '../lib/clipboard';
 import {
   UserProfile,
   StudyGeneratorOutputType,
@@ -391,7 +392,8 @@ export const StudyGeneratorView: React.FC<StudyGeneratorViewProps> = ({
       } else if (file.type === 'application/pdf' || file.name.endsWith('.pdf')) {
         const pdfjs = await import('pdfjs-dist');
         if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-          pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+          const workerUrlModule = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+          pdfjs.GlobalWorkerOptions.workerSrc = workerUrlModule.default;
         }
 
         const arrayBuffer = await file.arrayBuffer();
@@ -652,8 +654,7 @@ export const StudyGeneratorView: React.FC<StudyGeneratorViewProps> = ({
         setOralAnswerText(prev => (prev ? `${prev} ${transcript}` : transcript));
       };
 
-      recognition.onerror = (e: any) => {
-        console.warn('Speech recognition error:', e);
+      recognition.onerror = () => {
         setIsRecordingOral(false);
         showToast('Microphone error. Please type your response directly.');
       };
@@ -689,7 +690,6 @@ export const StudyGeneratorView: React.FC<StudyGeneratorViewProps> = ({
         expectedKeywords: currentQ.expectedKeywords,
         grade: currentClass.name,
         subject: currentSubject.name,
-        studentEmail: profile.email,
       });
 
       setOralEvaluation(evalResult);
@@ -2593,7 +2593,7 @@ export const StudyGeneratorView: React.FC<StudyGeneratorViewProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                navigator.clipboard.writeText(form.formula);
+                                void copyToClipboard(form.formula);
                                 showToast('Copied formula to clipboard!');
                               }}
                               className="p-1 rounded text-slate-400 hover:text-violet-600"

@@ -32,6 +32,7 @@ import {
 import { SYLLABUS_REGISTRY, SyllabusChapter, SyllabusSubjectInfo, SyllabusClassInfo } from '../lib/syllabusData';
 import { api } from '../lib/api';
 import { storage } from '../lib/storage';
+import { copyToClipboard } from '../lib/clipboard';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { NcertVisualNoteRenderer } from './NcertVisualNoteRenderer';
 import { hasFeatureAccess } from '../lib/subscriptionService';
@@ -802,7 +803,7 @@ export const NcertQuickGeneratorModal: React.FC<NcertQuickGeneratorModalProps> =
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(generatedPack.outputs.notes?.markdownContent || '');
+                          void copyToClipboard(generatedPack.outputs.notes?.markdownContent || '');
                           setCopiedNotes(true);
                           setTimeout(() => setCopiedNotes(false), 2000);
                         }}

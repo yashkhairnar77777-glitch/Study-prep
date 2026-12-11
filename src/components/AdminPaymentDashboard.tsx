@@ -55,6 +55,7 @@ import {
   FamilyMembership,
 } from '../types';
 import { subscriptionService, AdminAnalyticsSummary } from '../lib/subscriptionService';
+import { copyToClipboard as copyToClipboardHelper } from '../lib/clipboard';
 import { AdminPasswordOverlay } from './AdminPasswordOverlay';
 
 interface AdminPaymentDashboardProps {
@@ -156,13 +157,13 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
 
   // Merchant & Bank Configuration State
   const [merchantEdit, setMerchantEdit] = useState({
-    merchantUpiId: '9922321046@mbk',
-    merchantName: 'Archana Prakash Khairnar',
-    merchantBank: 'MobiKwik Pocket UPI / MobiKwik Payments',
-    accountNumber: '9922321046',
-    ifscCode: 'PYTM0123456',
-    accountType: 'UPI Wallet & Linked Bank VPA',
-    branchName: 'Online / MobiKwik UPI Network',
+    merchantUpiId: '',
+    merchantName: '',
+    merchantBank: '',
+    accountNumber: '',
+    ifscCode: '',
+    accountType: '',
+    branchName: '',
   });
   const [isEditingMerchant, setIsEditingMerchant] = useState(false);
   const [savingMerchant, setSavingMerchant] = useState(false);
@@ -195,7 +196,7 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
   }, [adminEmail, activeTab, isAuthenticated]);
 
   const handleLockAdmin = () => {
-    subscriptionService.clearAdminAuthToken();
+    void subscriptionService.logoutAdmin();
     setIsAuthenticated(false);
   };
 
@@ -214,7 +215,10 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
         setCoupons(res.coupons);
         setRedemptions(res.redemptions);
       } else if (activeTab === 'pricing') {
-        const plansRes = await subscriptionService.getPlans();
+        const [plansRes, adminMerchant] = await Promise.all([
+          subscriptionService.getPlans(),
+          subscriptionService.getAdminMerchantConfig(adminEmail).catch(() => null),
+        ]);
         if (plansRes.plans) {
           setPlans(plansRes.plans);
           const plusP = plansRes.plans.find(p => p.id === 'plus');
@@ -231,17 +235,17 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
           syncProductEditorFromList(plansRes.productPlans, selectedEditProductId);
         }
         setFamilyDiscountEdit(plansRes.familyDiscountPercent ?? 25);
-        if (plansRes.merchantConfig) {
-          const mc = plansRes.merchantConfig;
+        const mc = adminMerchant || plansRes.merchantConfig;
+        if (mc) {
           setMerchantConfig(mc as MerchantPaymentConfig);
           setMerchantEdit({
-            merchantUpiId: mc.merchantUpiId || '9922321046@mbk',
-            merchantName: mc.merchantName || 'Archana Prakash Khairnar',
-            merchantBank: mc.merchantBank || 'MobiKwik Pocket UPI / MobiKwik Payments',
-            accountNumber: mc.accountNumber || '9922321046',
-            ifscCode: mc.ifscCode || 'PYTM0123456',
-            accountType: mc.accountType || 'UPI Wallet & Linked Bank VPA',
-            branchName: mc.branchName || 'Online / MobiKwik UPI Network',
+            merchantUpiId: mc.merchantUpiId || '',
+            merchantName: mc.merchantName || '',
+            merchantBank: mc.merchantBank || '',
+            accountNumber: mc.accountNumber || '',
+            ifscCode: mc.ifscCode || '',
+            accountType: mc.accountType || '',
+            branchName: mc.branchName || '',
           });
         }
       } else if (activeTab === 'subscriptions') {
@@ -427,7 +431,7 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
   };
 
   const copyToClipboard = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
+    void copyToClipboardHelper(text);
     setCopiedField(label);
     setTimeout(() => setCopiedField(null), 2000);
   };
@@ -1194,41 +1198,43 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
                       </span>
                       <div className="flex items-center gap-1.5">
                         <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                          {merchantEdit.accountNumber || '9922321046'}
+                          {merchantEdit.accountNumber || 'Not configured'}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => copyToClipboard(merchantEdit.accountNumber || '9922321046', 'acc')}
-                          className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
-                          title="Copy Account / Mobile"
-                        >
-                          {copiedField === 'acc' ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                        </button>
+                        {merchantEdit.accountNumber && (
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard(merchantEdit.accountNumber, 'acc')}
+                            className="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+                            title="Copy Account / Mobile"
+                          >
+                            {copiedField === 'acc' ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
                       </div>
                     </div>
 
                     <div className="flex items-center justify-between py-1 border-b border-slate-200 dark:border-slate-700">
                       <span className="text-slate-500">IFSC / Routing Code:</span>
                       <span className="font-mono text-slate-800 dark:text-slate-200">
-                        {merchantEdit.ifscCode || 'PYTM0123456'}
+                        {merchantEdit.ifscCode || 'Not configured'}
                       </span>
                     </div>
 
                     <div className="flex items-center justify-between py-1 border-b border-slate-200 dark:border-slate-700">
                       <span className="text-slate-500">Account Type:</span>
                       <span className="text-slate-800 dark:text-slate-200">
-                        {merchantEdit.accountType || 'UPI Wallet & Linked Bank VPA'}
+                        {merchantEdit.accountType || 'Not configured'}
                       </span>
                     </div>
 
                     <div className="flex items-center justify-between py-1 border-b border-slate-200 dark:border-slate-700">
                       <span className="text-slate-500">Branch / Network:</span>
                       <span className="text-slate-800 dark:text-slate-200">
-                        {merchantEdit.branchName || 'Online / MobiKwik UPI Network'}
+                        {merchantEdit.branchName || 'Not configured'}
                       </span>
                     </div>
 
@@ -1244,15 +1250,21 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
                   {/* QR Preview Mini Bar */}
                   <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80">
                     <div className="flex items-center gap-3">
-                      <img
-                        src="/assets/aistudio/Screenshot_20261104_205858_MobiKwik_885c48cb.jpg"
-                        alt="QR Code Preview"
-                        className="w-10 h-10 object-cover rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer shadow-sm"
-                        onClick={() => setShowQrModal(true)}
-                      />
+                      {merchantConfig?.qrImageUrl ? (
+                        <img
+                          src={merchantConfig.qrImageUrl}
+                          alt="QR Code Preview"
+                          className="w-10 h-10 object-cover rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer shadow-sm"
+                          onClick={() => setShowQrModal(true)}
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400">
+                          <QrCode className="w-5 h-5" />
+                        </div>
+                      )}
                       <div>
                         <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                          <span>Live MobiKwik Pocket QR Code</span>
+                          <span>Live Merchant UPI QR Code</span>
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
                             Verified
                           </span>
@@ -1550,32 +1562,32 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
                   <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                     <div className="text-[11px] text-slate-500">Total Revenue (Approved)</div>
                     <div className="text-2xl font-extrabold text-emerald-600 mt-1">
-                      ₹{analytics.totalRevenueInr}
+                      ₹{analytics.totalRevenueInr ?? 0}
                     </div>
                   </div>
                   <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                     <div className="text-[11px] text-slate-500">Active Product Subs</div>
                     <div className="text-2xl font-extrabold text-indigo-600 mt-1">
-                      {analytics.activeDirectSubscriptions}
+                      {analytics.activeDirectSubscriptions ?? 0}
                     </div>
                   </div>
                   <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                     <div className="text-[11px] text-slate-500">Active 2-Seat Families</div>
                     <div className="text-2xl font-extrabold text-slate-900 dark:text-white mt-1">
-                      {analytics.activeFamilies}
+                      {analytics.activeFamilies ?? 0}
                     </div>
                   </div>
                   <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                     <div className="text-[11px] text-slate-500">Pending Payment Reviews</div>
                     <div className="text-2xl font-extrabold text-amber-600 mt-1">
-                      {analytics.pendingPayments}
+                      {analytics.pendingPayments ?? 0}
                     </div>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   {(['upsc', 'neet', 'jee', 'school'] as ProductId[]).map(pid => {
-                    const stats = analytics.perProduct[pid];
+                    const stats = analytics.perProduct?.[pid];
                     return (
                       <div
                         key={pid}
@@ -2035,16 +2047,23 @@ export const AdminPaymentDashboard: React.FC<AdminPaymentDashboardProps> = ({
                 </p>
               </div>
 
-              <div className="p-3 bg-white rounded-2xl border-2 border-slate-100 shadow-inner flex items-center justify-center">
-                <img
-                  src="/assets/aistudio/Screenshot_20261104_205858_MobiKwik_885c48cb.jpg"
-                  alt="Verified MobiKwik Pocket QR"
-                  className="w-full max-h-72 object-contain rounded-xl"
-                />
+              <div className="p-3 bg-white rounded-2xl border-2 border-slate-100 shadow-inner flex items-center justify-center min-h-[12rem]">
+                {merchantConfig?.qrImageUrl ? (
+                  <img
+                    src={merchantConfig.qrImageUrl}
+                    alt="Verified Merchant QR"
+                    className="w-full max-h-72 object-contain rounded-xl"
+                  />
+                ) : (
+                  <div className="text-xs text-slate-500 flex flex-col items-center gap-2 py-8">
+                    <QrCode className="w-10 h-10 text-slate-300" />
+                    <span>No QR image configured yet.</span>
+                  </div>
+                )}
               </div>
 
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                This exact MobiKwik Pocket QR code is presented to all students on the checkout modal.
+                This merchant QR code is presented to students on the checkout modal.
               </div>
 
               <button

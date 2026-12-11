@@ -16,6 +16,7 @@ import {
 import { GradeLevel, SubjectCategory, UserProfile, ProviderStatus } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { api, ChatResponseData } from '../lib/api';
+import { copyToClipboard } from '../lib/clipboard';
 
 interface PhotoSolverViewProps {
   profile: UserProfile;
@@ -111,7 +112,7 @@ export const PhotoSolverView: React.FC<PhotoSolverViewProps> = ({
 
   const handleCopy = () => {
     if (!solutionResult) return;
-    navigator.clipboard.writeText(solutionResult.content);
+    void copyToClipboard(solutionResult.content);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };

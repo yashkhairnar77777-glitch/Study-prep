@@ -32,6 +32,10 @@ export class SlidingWindowRateLimiter {
     }
 
     recent.push(now);
+    if (!this.buckets.has(key) && this.buckets.size >= 10_000) {
+      const oldestKey = this.buckets.keys().next().value;
+      if (oldestKey) this.buckets.delete(oldestKey);
+    }
     this.buckets.set(key, { timestamps: recent });
     return {
       allowed: true,
@@ -63,8 +67,7 @@ export function createRateLimitMiddleware(options: {
   windowMs: number;
 }) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const forwarded = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim();
-    const ip = forwarded || req.ip || req.socket.remoteAddress || 'unknown';
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
     const actor = req.authUser?.uid || req.authUser?.email || ip;
     const key = `${options.scope}:${actor}:${ip}`;
 

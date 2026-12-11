@@ -16,6 +16,7 @@ import {
   FileText,
   Layers,
   Award,
+  Network,
 } from 'lucide-react';
 import {
   AppView,
@@ -232,6 +233,14 @@ export const SyllabusTrackerView: React.FC<SyllabusTrackerViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onNavigate('mindmap')}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-[#1e2a47] bg-white dark:bg-[#090e1a] hover:border-violet-500/40 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Network className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
+                <span>Visual Mind Map</span>
+              </button>
               <button
                 type="button"
                 onClick={onOpenGoalSwitcher}

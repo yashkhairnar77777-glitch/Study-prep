@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { FamilyInvitation, FamilyMembership, UserProfile } from '../types';
 import { subscriptionService } from '../lib/subscriptionService';
+import { copyToClipboard } from '../lib/clipboard';
 
 interface FamilyPlanViewProps {
   userProfile: UserProfile;
@@ -366,7 +367,7 @@ export const FamilyPlanView: React.FC<FamilyPlanViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    navigator.clipboard.writeText(inv.token);
+                                    void copyToClipboard(inv.token);
                                     setCopiedToken(inv.inviteId);
                                     setTimeout(() => setCopiedToken(null), 2000);
                                   }}

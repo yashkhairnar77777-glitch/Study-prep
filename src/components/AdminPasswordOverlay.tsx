@@ -21,7 +21,7 @@ interface AdminPasswordOverlayProps {
 export const AdminPasswordOverlay: React.FC<AdminPasswordOverlayProps> = ({
   onAuthenticated,
   onCancel,
-  adminEmail = 'yashkhairnar77777@gmail.com',
+  adminEmail = '',
 }) => {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -169,6 +169,18 @@ export const AdminPasswordOverlay: React.FC<AdminPasswordOverlayProps> = ({
             </p>
           </div>
         </div>
+
+        {!checkingStatus && requiresBootstrap && !isVerifiedAdminEmail && (
+          <div className="relative z-10 p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-1.5 text-xs text-amber-800 dark:text-amber-300">
+            <div className="font-bold flex items-center gap-1.5">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>Authorized Google Sign-In Required for Setup</span>
+            </div>
+            <p>
+              To protect against unauthorized first-run setup, please sign in via Profile with the authorized administrator Google account first.
+            </p>
+          </div>
+        )}
 
         {!checkingStatus && isVerifiedAdminEmail && !requiresBootstrap && (
           <div className="relative z-10 p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2.5">

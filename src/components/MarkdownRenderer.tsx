@@ -1,7 +1,9 @@
 import React, { useMemo } from 'react';
 import katex from 'katex';
+import DOMPurify from 'dompurify';
 import 'katex/dist/katex.min.css';
 import { Copy, Check } from 'lucide-react';
+import { copyToClipboard } from '../lib/clipboard';
 
 interface MarkdownRendererProps {
   content: string;
@@ -12,7 +14,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
   const [copiedCode, setCopiedCode] = React.useState<string | null>(null);
 
   const handleCopy = (text: string) => {
-    navigator.clipboard.writeText(text);
+    void copyToClipboard(text);
     setCopiedCode(text);
     setTimeout(() => setCopiedCode(null), 2000);
   };
@@ -59,7 +61,9 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
       if (part.startsWith('$$') && part.endsWith('$$')) {
         const math = part.slice(2, -2).trim();
         try {
-          const html = katex.renderToString(math, { displayMode: true, throwOnError: false });
+          const html = DOMPurify.sanitize(
+            katex.renderToString(math, { displayMode: true, throwOnError: false, trust: false })
+          );
           return (
             <div
               key={idx}
@@ -77,7 +81,9 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
       } else if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {
         const math = part.slice(1, -1).trim();
         try {
-          const html = katex.renderToString(math, { displayMode: false, throwOnError: false });
+          const html = DOMPurify.sanitize(
+            katex.renderToString(math, { displayMode: false, throwOnError: false, trust: false })
+          );
           return (
             <span
               key={idx}

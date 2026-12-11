@@ -100,10 +100,9 @@ export const signInWithGoogle = async (customClientId?: string): Promise<GoogleU
     return user;
   } catch (fbErr: any) {
     // If user closed the popup, rethrow immediately
-    if (fbErr?.code === 'auth/popup-closed-by-user' || fbErr?.message?.includes('closed-by-user')) {
+    if (fbErr?.code === 'auth/popup-closed-by-user' || fbErr?.message?.includes('cancelled')) {
       throw new Error('Google Sign-In popup was closed before completion.');
     }
-    console.warn('Firebase Google Auth encountered issue, trying GIS fallback:', fbErr);
   }
 
   // Second attempt: Google Identity Services (GIS)
@@ -111,7 +110,7 @@ export const signInWithGoogle = async (customClientId?: string): Promise<GoogleU
 
   if (!clientId) {
     throw new Error(
-      'Google Client ID is required. Please set VITE_GOOGLE_CLIENT_ID in your environment or enter your Google OAuth Client ID.'
+      'Google Sign-In configuration is missing. Please use Email & Password login.'
     );
   }
 
@@ -129,7 +128,7 @@ export const signInWithGoogle = async (customClientId?: string): Promise<GoogleU
         scope: 'openid email profile https://www.googleapis.com/auth/gmail.readonly',
         callback: async (tokenResponse: any) => {
           if (tokenResponse.error) {
-            reject(new Error(tokenResponse.error_description || tokenResponse.error || 'Google Sign-In was cancelled or failed.'));
+            reject(new Error('Google Sign-In was cancelled or failed.'));
             return;
           }
 
@@ -147,10 +146,14 @@ export const signInWithGoogle = async (customClientId?: string): Promise<GoogleU
             });
 
             if (!res.ok) {
-              throw new Error(`Google UserInfo API returned HTTP ${res.status}`);
+              throw new Error('Failed to load Google account details.');
             }
 
-            const profileData = await res.json();
+            const rawText = await res.text();
+            const profileData = rawText ? JSON.parse(rawText) : null;
+            if (!profileData || !profileData.email) {
+              throw new Error('Google account profile is incomplete.');
+            }
             const user: GoogleUser = {
               sub: profileData.sub,
               name: profileData.name || profileData.email.split('@')[0],
@@ -163,16 +166,16 @@ export const signInWithGoogle = async (customClientId?: string): Promise<GoogleU
 
             setStoredGoogleUser(user);
             resolve(user);
-          } catch (fetchErr: any) {
-            reject(new Error(`Failed to fetch Google profile: ${fetchErr.message}`));
+          } catch {
+            reject(new Error('Failed to verify Google profile. Please try again.'));
           }
         },
       });
 
       // Opens authentic Google accounts.google.com sign-in popup
       client.requestAccessToken({ prompt: 'select_account' });
-    } catch (err: any) {
-      reject(new Error(`Failed to initialize Google Sign-In: ${err.message}`));
+    } catch {
+      reject(new Error('Failed to initialize Google Sign-In. Please try again.'));
     }
   });
 };

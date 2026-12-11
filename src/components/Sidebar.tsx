@@ -32,6 +32,7 @@ import {
   ArrowRightLeft,
   Landmark,
   Users,
+  Network,
 } from 'lucide-react';
 import { Conversation, UserProfile, AppView, GoalConfig, ProductEntitlementState } from '../types';
 import { OryqenLogo } from './OryqenLogo';
@@ -108,6 +109,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const mainNav = [
     { id: 'dashboard' as const, label: 'Dashboard', icon: LayoutDashboard },
     { id: 'syllabus' as const, label: 'Syllabus Tracker', icon: Target },
+    { id: 'mindmap' as const, label: 'Mind Map', icon: Network },
     ...(goalConfig.kind === 'upsc'
       ? [
           {

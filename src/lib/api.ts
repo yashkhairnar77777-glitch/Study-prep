@@ -22,33 +22,21 @@ export interface ChatResponseData {
   fallbackDetails?: string;
 }
 
-function resolveLocalIdentity(explicitEmail?: string, explicitProductId?: ProductId): {
-  email?: string;
-  productId: ProductId;
-} {
+function resolveActiveProductId(explicitProductId?: ProductId): ProductId {
+  if (explicitProductId) return explicitProductId;
   try {
     const raw = localStorage.getItem('oryqen_profile_v1');
     if (raw) {
       const parsed = JSON.parse(raw);
-      return {
-        email: explicitEmail || parsed?.email,
-        productId: explicitProductId || getProductIdFromProfile(parsed),
-      };
+      return getProductIdFromProfile(parsed);
     }
   } catch {}
-  return { email: explicitEmail, productId: explicitProductId || 'school' };
+  return 'school';
 }
 
-async function buildApiHeaders(
-  explicitEmail?: string,
-  explicitProductId?: ProductId
-): Promise<Record<string, string>> {
+async function buildApiHeaders(explicitProductId?: ProductId): Promise<Record<string, string>> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  const identity = resolveLocalIdentity(explicitEmail, explicitProductId);
-  headers['x-product-id'] = identity.productId;
-  if (identity.email) {
-    headers['x-student-email'] = identity.email;
-  }
+  headers['x-product-id'] = resolveActiveProductId(explicitProductId);
   const token = await getFirebaseIdToken();
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -56,13 +44,32 @@ async function buildApiHeaders(
   return headers;
 }
 
+async function safeParseJson(res: Response): Promise<any> {
+  try {
+    const text = await res.text();
+    if (!text) return null;
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 async function parseApiError(res: Response, json: any, fallbackMessage: string): Promise<Error> {
   if (res.status === 429 && json?.code === 'USAGE_LIMIT_REACHED') {
     const metricLabel = json?.metric || 'daily usage';
     return new Error(json?.error || `Daily ${metricLabel} limit reached. Upgrade this product plan to continue.`);
   }
+  if (res.status === 429) {
+    return new Error(json?.error || 'Too many requests right now. Please wait a moment and try again.');
+  }
+  if (res.status === 413) {
+    return new Error('The uploaded file is too large. Please choose a smaller file and try again.');
+  }
   if (res.status === 403 && json?.code === 'FEATURE_LOCKED') {
     return new Error(json?.error || 'This feature requires an active product subscription.');
+  }
+  if (res.status >= 500) {
+    return new Error(json?.error || fallbackMessage);
   }
   return new Error(json?.error || fallbackMessage);
 }
@@ -72,8 +79,8 @@ export const api = {
     try {
       const res = await fetch('/api/providers/status');
       if (!res.ok) return null;
-      const json = await res.json();
-      return json.status || null;
+      const json = await safeParseJson(res);
+      return json?.status || null;
     } catch {
       return null;
     }
@@ -85,7 +92,6 @@ export const api = {
     selectedClass?: string;
     collegeCourse?: string;
     competitiveExamCategory?: string;
-    studentName?: string;
     primaryGoal?: string;
     subject: SubjectCategory;
     language: string;
@@ -93,16 +99,16 @@ export const api = {
     preferredProvider?: 'auto' | 'groq' | 'openrouter' | 'gemini';
     productId?: ProductId;
   }): Promise<ChatResponseData> {
-    const headers = await buildApiHeaders(undefined, params.productId);
+    const headers = await buildApiHeaders(params.productId);
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers,
       body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw await parseApiError(res, json, `Server responded with status ${res.status}`);
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw await parseApiError(res, json, 'Unable to get a tutor response right now. Please try again.');
     }
 
     return json.data;
@@ -117,16 +123,16 @@ export const api = {
     preferredProvider?: 'auto' | 'groq' | 'openrouter' | 'gemini';
     productId?: ProductId;
   }): Promise<ChatResponseData> {
-    const headers = await buildApiHeaders(undefined, params.productId);
+    const headers = await buildApiHeaders(params.productId);
     const res = await fetch('/api/solve-photo', {
       method: 'POST',
       headers,
       body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw await parseApiError(res, json, `Photo solver failed with status ${res.status}`);
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw await parseApiError(res, json, 'Unable to analyze this image right now. Please try again.');
     }
 
     return json.data;
@@ -144,16 +150,16 @@ export const api = {
     specialInstructions?: string;
     productId?: ProductId;
   }): Promise<ExamPaper> {
-    const headers = await buildApiHeaders(undefined, params.productId);
+    const headers = await buildApiHeaders(params.productId);
     const res = await fetch('/api/generate-exam', {
       method: 'POST',
       headers,
       body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw await parseApiError(res, json, 'Exam paper generation failed.');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw await parseApiError(res, json, 'Exam paper generation failed. Please try again.');
     }
 
     return json.data;
@@ -174,16 +180,16 @@ export const api = {
     missingPoints: string[];
     improvementTip: string;
   }> {
-    const headers = await buildApiHeaders(undefined, params.productId);
+    const headers = await buildApiHeaders(params.productId);
     const res = await fetch('/api/evaluate-answer', {
       method: 'POST',
       headers,
       body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw await parseApiError(res, json, 'Failed to evaluate answer.');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw await parseApiError(res, json, 'Failed to evaluate answer. Please try again.');
     }
 
     return json.data;
@@ -197,16 +203,16 @@ export const api = {
     subject: SubjectCategory;
     productId?: ProductId;
   }): Promise<ChatResponseData> {
-    const headers = await buildApiHeaders(undefined, params.productId);
+    const headers = await buildApiHeaders(params.productId);
     const res = await fetch('/api/analyze-doc', {
       method: 'POST',
       headers,
       body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw await parseApiError(res, json, 'Document analysis failed.');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw await parseApiError(res, json, 'Document analysis failed. Please try again.');
     }
 
     return json.data;
@@ -220,9 +226,9 @@ export const api = {
       body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw await parseApiError(res, json, 'Failed to generate study pack.');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw await parseApiError(res, json, 'Failed to generate study pack. Please try again.');
     }
 
     return json.data;
@@ -235,23 +241,21 @@ export const api = {
     expectedKeywords: string[];
     grade?: string;
     subject?: string;
-    studentEmail?: string;
     productId?: ProductId;
   }): Promise<OralTestEvaluation> {
-    const headers = await buildApiHeaders(params.studentEmail, params.productId);
+    const headers = await buildApiHeaders(params.productId);
     const res = await fetch('/api/evaluate-oral-answer', {
       method: 'POST',
       headers,
       body: JSON.stringify({
         ...params,
-        studentEmail: headers['x-student-email'],
         productId: headers['x-product-id'],
       }),
     });
 
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw await parseApiError(res, json, 'Oral assessment failed.');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw await parseApiError(res, json, 'Oral assessment failed. Please try again.');
     }
 
     return json.data;
@@ -263,16 +267,16 @@ export const api = {
     pageNumber?: number;
     productId?: ProductId;
   }): Promise<{ text: string; providerUsed: string }> {
-    const headers = await buildApiHeaders(undefined, params.productId);
+    const headers = await buildApiHeaders(params.productId);
     const res = await fetch('/api/study-generator/ocr', {
       method: 'POST',
       headers,
       body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw await parseApiError(res, json, 'OCR image processing failed.');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw await parseApiError(res, json, 'OCR image processing failed. Please try again.');
     }
 
     return { text: json.text, providerUsed: json.providerUsed };
@@ -286,9 +290,9 @@ export const api = {
       body: JSON.stringify({ ...params, productId: headers['x-product-id'] }),
     });
 
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw await parseApiError(res, json, 'Failed to generate AI study schedule.');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw await parseApiError(res, json, 'Failed to generate AI study schedule. Please try again.');
     }
 
     return json.data;

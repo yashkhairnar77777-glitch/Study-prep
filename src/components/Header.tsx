@@ -21,6 +21,7 @@ import { UserProfile, AppView, GoalConfig } from '../types';
 import { usePomodoro } from '../contexts/PomodoroContext';
 import { useNotifications } from '../contexts/NotificationContext';
 import { OryqenLogo } from './OryqenLogo';
+import { SecurityAuditBadge } from './SecurityAuditBadge';
 
 interface HeaderProps {
   currentView: AppView;
@@ -94,6 +95,7 @@ export const Header: React.FC<HeaderProps> = ({
     landing: 'Home',
     dashboard: 'Dashboard',
     syllabus: 'Syllabus Tracker',
+    mindmap: 'Visual Mind Map',
     upsc_hub: 'UPSC Prep Studio',
     generator: 'AI Study Generator',
     chat: goalConfig.kind === 'upsc' ? 'AI Tutor & Answer Writing' : 'AI Tutor',
@@ -151,8 +153,8 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
-        {/* Right Controls: Connectivity Status, Pomodoro Timer, Notifications, Theme, Admin, Plans, Profile */}
-        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        {/* Right Controls: Connectivity Status, Security Audit, Pomodoro Timer, Notifications, Theme, Admin, Plans, Profile */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           {!isOnline && (
             <div
               role="status"
@@ -164,6 +166,12 @@ export const Header: React.FC<HeaderProps> = ({
               <span>Offline</span>
             </div>
           )}
+
+          <SecurityAuditBadge
+            profile={profile}
+            isOnline={isOnline}
+            onOpenProfile={onOpenProfile}
+          />
 
           {/* Pomodoro Focus Timer Pill */}
           <div className="flex items-center bg-slate-100/90 dark:bg-[#131b2f] border border-slate-200/80 dark:border-[#1e2a47] rounded-xl p-0.5 shadow-xs">

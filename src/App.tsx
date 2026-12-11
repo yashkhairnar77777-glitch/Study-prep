@@ -38,6 +38,8 @@ import { MobileBottomNav } from './components/MobileBottomNav';
 import { NcertQuickGeneratorModal, QuickGeneratorMode } from './components/NcertQuickGeneratorModal';
 import { UpscWorkspaceView } from './components/UpscWorkspaceView';
 import { FamilyPlanView } from './components/FamilyPlanView';
+import { MindMapView } from './components/MindMapView';
+import { MindMapScope } from './lib/mindMapBuilder';
 import { storage } from './lib/storage';
 import { api } from './lib/api';
 import {
@@ -106,6 +108,7 @@ export default function App() {
   const [providerStatus, setProviderStatus] = useState<ProviderStatus | null>(null);
 
   const [currentView, setCurrentView] = useState<AppView>('dashboard');
+  const [mindMapInitialScope, setMindMapInitialScope] = useState<MindMapScope>('combined');
   const shouldReduceMotion = useReducedMotion();
   const [isDark, setIsDark] = useState<boolean>(() => {
     return profile.theme === 'dark';
@@ -120,6 +123,8 @@ export default function App() {
   const [isOpenNcertModal, setIsOpenNcertModal] = useState<boolean>(false);
   const [ncertModalMode, setNcertModalMode] = useState<QuickGeneratorMode>('flashcards');
   const [entitlements, setEntitlements] = useState<EntitlementSummary | null>(null);
+  const activeUidRef = React.useRef<string | undefined>(profile.userId);
+  const syncReadyRef = React.useRef<boolean>(true);
 
   const activeGoalConfig = React.useMemo(
     () => buildGoalConfigFromProfile(profile),
@@ -278,71 +283,112 @@ export default function App() {
     setCurrentView('chat');
   };
 
-  // Listen to Firebase Auth state changes and load cloud data
+  const resetWorkspaceState = React.useCallback(() => {
+    setConversations(storage.getConversations());
+    setActiveConvoId(storage.getActiveConvoId());
+    setFlashcards(storage.getFlashcards());
+    setNotes(storage.getNotes());
+    setMockTests(storage.getMockTests());
+    setTasks(storage.getTasks());
+    setTopicProgress(storage.getTopicProgress());
+    setSavedGoals(storage.getSavedGoals());
+    setEntitlements(null);
+    setActiveExamPaper(null);
+    setIntroGoalConfig(null);
+    setPendingChatPrompt(null);
+    setCurrentView('dashboard');
+  }, []);
+
+  // Listen to Firebase Auth state changes and load cloud data with strict cross-account isolation
   useEffect(() => {
     const unsubscribe = subscribeToAuth(async authUser => {
-      if (authUser) {
-        try {
-          const cloudData = await loadFromFirestore(authUser.uid);
-          setProfile(prev => {
-            const updated: UserProfile = {
-              ...prev,
-              userId: authUser.uid,
-              name: authUser.displayName || prev.name || 'Scholar',
-              email: authUser.email || prev.email,
-              avatarUrl: authUser.photoURL || prev.avatarUrl,
-              authProvider: authUser.providerData?.[0]?.providerId === 'google.com' ? 'google' : 'local',
-              isOnboarded: true,
-              ...(cloudData?.profile || {}),
-            };
-            storage.saveProfile(updated);
-            return updated;
-          });
-
-          if (cloudData) {
-            if (Array.isArray(cloudData.notes) && cloudData.notes.length > 0) {
-              setNotes(cloudData.notes);
-              storage.saveNotes(cloudData.notes);
-            }
-            if (Array.isArray(cloudData.flashcards) && cloudData.flashcards.length > 0) {
-              setFlashcards(cloudData.flashcards);
-              storage.saveFlashcards(cloudData.flashcards);
-            }
-            if (Array.isArray(cloudData.mockTests) && cloudData.mockTests.length > 0) {
-              storage.saveMockTests(cloudData.mockTests);
-              setMockTests(storage.getMockTests());
-            }
-            if (Array.isArray(cloudData.tasks) && cloudData.tasks.length > 0) {
-              setTasks(cloudData.tasks);
-              storage.saveTasks(cloudData.tasks);
-            }
-            if (Array.isArray(cloudData.conversations) && cloudData.conversations.length > 0) {
-              setConversations(cloudData.conversations);
-              storage.saveConversations(cloudData.conversations);
-            }
-            if (cloudData.topicProgress && typeof cloudData.topicProgress === 'object') {
-              setTopicProgress(cloudData.topicProgress);
-              storage.saveTopicProgress(cloudData.topicProgress);
-            }
-            if (cloudData.goalSnapshots && typeof cloudData.goalSnapshots === 'object') {
-              setSavedGoals(cloudData.goalSnapshots);
-              storage.saveSavedGoals(cloudData.goalSnapshots);
-            }
-          }
-        } catch (err) {
-          console.warn('[Firestore] Error loading cloud data on auth state change:', err);
+      if (!authUser) {
+        if (activeUidRef.current) {
+          syncReadyRef.current = false;
+          activeUidRef.current = undefined;
+          subscriptionService.clearAdminAuthToken();
+          storage.clearUserSessionData();
+          setProfile(storage.getProfile());
+          resetWorkspaceState();
         }
+        return;
+      }
+
+      const previousUid = activeUidRef.current;
+      const isSwitchingAccount = Boolean(previousUid && previousUid !== authUser.uid);
+      syncReadyRef.current = false;
+
+      if (isSwitchingAccount) {
+        subscriptionService.clearAdminAuthToken();
+        storage.clearUserSessionData();
+        resetWorkspaceState();
+      }
+
+      try {
+        const cloudData = await loadFromFirestore(authUser.uid);
+        setProfile(prev => {
+          const base = isSwitchingAccount ? storage.getProfile() : prev;
+          const updated: UserProfile = {
+            ...base,
+            userId: authUser.uid,
+            name: authUser.displayName || base.name || 'Scholar',
+            email: authUser.email || base.email,
+            avatarUrl: authUser.photoURL || base.avatarUrl,
+            authProvider: authUser.providerData?.[0]?.providerId === 'google.com' ? 'google' : 'local',
+            isOnboarded: true,
+            ...(cloudData?.profile || {}),
+          };
+          storage.saveProfile(updated);
+          return updated;
+        });
+
+        if (cloudData) {
+          if (Array.isArray(cloudData.notes) && (isSwitchingAccount || cloudData.notes.length > 0)) {
+            setNotes(cloudData.notes);
+            storage.saveNotes(cloudData.notes);
+          }
+          if (Array.isArray(cloudData.flashcards) && (isSwitchingAccount || cloudData.flashcards.length > 0)) {
+            setFlashcards(cloudData.flashcards);
+            storage.saveFlashcards(cloudData.flashcards);
+          }
+          if (Array.isArray(cloudData.mockTests) && (isSwitchingAccount || cloudData.mockTests.length > 0)) {
+            storage.saveMockTests(cloudData.mockTests);
+            setMockTests(storage.getMockTests());
+          }
+          if (Array.isArray(cloudData.tasks) && (isSwitchingAccount || cloudData.tasks.length > 0)) {
+            setTasks(cloudData.tasks);
+            storage.saveTasks(cloudData.tasks);
+          }
+          if (Array.isArray(cloudData.conversations) && (isSwitchingAccount || cloudData.conversations.length > 0)) {
+            setConversations(cloudData.conversations);
+            storage.saveConversations(cloudData.conversations);
+          }
+          if (cloudData.topicProgress && typeof cloudData.topicProgress === 'object') {
+            setTopicProgress(cloudData.topicProgress);
+            storage.saveTopicProgress(cloudData.topicProgress);
+          }
+          if (cloudData.goalSnapshots && typeof cloudData.goalSnapshots === 'object') {
+            setSavedGoals(cloudData.goalSnapshots);
+            storage.saveSavedGoals(cloudData.goalSnapshots);
+          }
+        }
+      } catch {
+        // Non-blocking cloud load failure; local session remains safe
+      } finally {
+        activeUidRef.current = authUser.uid;
+        syncReadyRef.current = true;
       }
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [resetWorkspaceState]);
 
   // Auto-sync real study data to Google Firestore for authenticated user
   useEffect(() => {
-    if (!profile.userId) return;
+    if (!profile.userId || !syncReadyRef.current || activeUidRef.current !== profile.userId) return;
+    const targetUid = profile.userId;
     const timer = setTimeout(() => {
-      syncToFirestore(profile.userId!, {
+      syncToFirestore(targetUid, {
         profile,
         notes,
         flashcards,
@@ -351,7 +397,7 @@ export default function App() {
         conversations,
         topicProgress,
         goalSnapshots: savedGoals,
-      }).catch(err => console.warn('[Firestore] Auto-sync warning:', err));
+      }).catch(() => {});
     }, 1200);
 
     return () => clearTimeout(timer);
@@ -359,9 +405,8 @@ export default function App() {
 
   // Sync subscription tier & per-product entitlements with server (with exponential backoff retry)
   const refreshEntitlements = React.useCallback(async () => {
-    const email = profile.email || 'student@oryqen.ai';
     try {
-      const res = await subscriptionService.getStatus(email, activeProductId);
+      const res = await subscriptionService.getStatus(profile.email, activeProductId);
       if (res?.entitlements) {
         setEntitlements(res.entitlements);
       }
@@ -403,7 +448,6 @@ export default function App() {
   useEffect(() => {
     let isCancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    const email = profile.email || 'student@oryqen.ai';
 
     const MAX_RETRIES = 4;
     const BASE_DELAY_MS = 1000;
@@ -412,7 +456,7 @@ export default function App() {
       if (isCancelled) return;
 
       try {
-        const res = await subscriptionService.getStatus(email, activeProductId);
+        const res = await subscriptionService.getStatus(profile.email, activeProductId);
         if (isCancelled || !res) return;
 
         if (res.entitlements) {
@@ -434,7 +478,7 @@ export default function App() {
             return updated;
           });
         }
-      } catch (err) {
+      } catch {
         if (isCancelled) return;
 
         if (attempt < MAX_RETRIES) {
@@ -443,11 +487,6 @@ export default function App() {
           retryTimer = setTimeout(() => {
             void syncSubscriptionStatus(attempt + 1);
           }, delayMs);
-        } else {
-          console.warn(
-            `[Subscription Sync] Failed to synchronize subscription status after ${MAX_RETRIES + 1} attempts:`,
-            err
-          );
         }
       }
     };
@@ -463,13 +502,15 @@ export default function App() {
   }, [profile.email, activeProductId]);
 
   const handleLogout = async () => {
+    syncReadyRef.current = false;
+    activeUidRef.current = undefined;
+    subscriptionService.clearAdminAuthToken();
     try {
       await signOutUser();
-    } catch (e) {
-      console.warn('Sign out warning:', e);
-    }
+    } catch {}
     storage.logoutUser();
     setProfile(storage.getProfile());
+    resetWorkspaceState();
     setIsOpenProfileModal(false);
   };
 
@@ -632,7 +673,10 @@ export default function App() {
         onDeleteConversation={handleDeleteConversation}
         onRenameConversation={handleRenameConversation}
         currentView={currentView}
-        setCurrentView={setCurrentView}
+        setCurrentView={view => {
+          if (view === 'mindmap') setMindMapInitialScope('combined');
+          setCurrentView(view);
+        }}
         profile={profile}
         goalConfig={activeGoalConfig}
         savedGoalsCount={Object.keys(savedGoals).length}
@@ -660,7 +704,10 @@ export default function App() {
       <div className="flex flex-1 flex-col overflow-hidden min-w-0">
         <Header
           currentView={currentView}
-          setCurrentView={setCurrentView}
+          setCurrentView={view => {
+            if (view === 'mindmap') setMindMapInitialScope('combined');
+            setCurrentView(view);
+          }}
           onOpenMobileMenu={() => setIsOpenMobileMenu(true)}
           onOpenProfile={() => setIsOpenProfileModal(true)}
           profile={profile}
@@ -732,16 +779,33 @@ export default function App() {
                 />
               )}
 
-              {currentView === 'mock_test' && activeExamPaper && (
-                <MockTestView
-                  paper={activeExamPaper}
-                  profile={profile}
-                  onExitTest={() => setCurrentView('exam')}
-                  onSavedAttempt={attempt => {
-                    setMockTests(prev => [attempt, ...prev.filter(t => t.id !== attempt.id)]);
-                    storage.saveMockTest(attempt);
-                  }}
-                />
+              {currentView === 'mock_test' && (
+                activeExamPaper ? (
+                  <MockTestView
+                    paper={activeExamPaper}
+                    profile={profile}
+                    onExitTest={() => setCurrentView('exam')}
+                    onSavedAttempt={attempt => {
+                      setMockTests(prev => [attempt, ...prev.filter(t => t.id !== attempt.id)]);
+                      storage.saveMockTest(attempt);
+                    }}
+                  />
+                ) : (
+                  <div className="h-full flex items-center justify-center p-6">
+                    <div className="max-w-sm w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center space-y-3">
+                      <p className="text-sm font-bold text-slate-900 dark:text-white">
+                        No active mock test selected
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setCurrentView('exam')}
+                        className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
+                      >
+                        Go to Exam Generator
+                      </button>
+                    </div>
+                  </div>
+                )
               )}
 
               {currentView === 'revision' && (
@@ -794,8 +858,30 @@ export default function App() {
                   onStudyTopicWithAi={(prompt, subjectName) =>
                     handleLaunchTutorPrompt(prompt, subjectName as SubjectCategory)
                   }
+                  onNavigate={view => {
+                    if (view === 'mindmap') setMindMapInitialScope('syllabus');
+                    setCurrentView(view);
+                  }}
+                  onOpenGoalSwitcher={() => setIsOpenGoalSwitcher(true)}
+                />
+              )}
+
+              {currentView === 'mindmap' && (
+                <MindMapView
+                  goalConfig={activeGoalConfig}
+                  topicProgress={topicProgress}
+                  onUpdateTopicStatus={handleUpdateTopicStatus}
+                  notes={notes}
+                  flashcards={flashcards}
+                  mockTests={mockTests}
+                  onUpdateNotes={handleUpdateNotes}
+                  onStudyTopicWithAi={(prompt, subjectName) =>
+                    handleLaunchTutorPrompt(prompt, subjectName as SubjectCategory)
+                  }
                   onNavigate={setCurrentView}
                   onOpenGoalSwitcher={() => setIsOpenGoalSwitcher(true)}
+                  isDark={isDark}
+                  initialScope={mindMapInitialScope}
                 />
               )}
 
@@ -814,6 +900,10 @@ export default function App() {
                   profile={profile}
                   onOpenNcertGenerator={() => handleOpenNcertGenerator('notes')}
                   onNavigateToPricing={() => setCurrentView('pricing')}
+                  onOpenMindMap={() => {
+                    setMindMapInitialScope('notes');
+                    setCurrentView('mindmap');
+                  }}
                 />
               )}
 
@@ -889,7 +979,7 @@ export default function App() {
 
               {currentView === 'admin_payments' && (
                 <AdminPaymentDashboard
-                  adminEmail={profile.email || 'yashkhairnar77777@gmail.com'}
+                  adminEmail={profile.email || ''}
                   onBackToDashboard={() => setCurrentView('dashboard')}
                 />
               )}

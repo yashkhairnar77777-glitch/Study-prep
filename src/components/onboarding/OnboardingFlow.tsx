@@ -41,6 +41,7 @@ import {
   syncToFirestore,
 } from '../../lib/firebaseAuth';
 import { subscriptionService } from '../../lib/subscriptionService';
+import { copyToClipboard } from '../../lib/clipboard';
 import {
   SCHOOL_CLASSES,
   SCHOOL_BOARDS,
@@ -374,10 +375,9 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
   };
 
   // Payment / Coupon helpers
-  const merchantUpi = merchantConfig?.merchantUpiId || '9922321046@mbk';
-  const merchantName = merchantConfig?.merchantName || 'Archana Prakash Khairnar';
-  const verifiedQrImage =
-    merchantConfig?.qrImageUrl || '/assets/aistudio/Screenshot_20261104_205858_MobiKwik_885c48cb.jpg';
+  const merchantUpi = merchantConfig?.merchantUpiId || '';
+  const merchantName = merchantConfig?.merchantName || 'ORYQEN Merchant';
+  const verifiedQrImage = merchantConfig?.qrImageUrl || '';
 
   const plusPlan = plans.find(p => p.id === 'plus');
   const proPlan = plans.find(p => p.id === 'pro');
@@ -393,7 +393,8 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
       : 0;
 
   const handleCopyUpi = () => {
-    navigator.clipboard.writeText(merchantUpi);
+    if (!merchantUpi) return;
+    void copyToClipboard(merchantUpi);
     setCopiedUpi(true);
     setTimeout(() => setCopiedUpi(false), 2500);
   };
@@ -404,7 +405,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
     setCouponValidating(true);
     setCouponStatus(null);
     try {
-      const emailForCoupon = authEmail.trim() || 'student@oryqen.ai';
+      const emailForCoupon = authEmail.trim();
       const val = await subscriptionService.validateCoupon(code, emailForCoupon);
       if (!val || !val.isValid) {
         setCouponStatus({
@@ -422,6 +423,13 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
             : undefined);
 
         if (freePlan) {
+          if (!emailForCoupon || !emailForCoupon.includes('@')) {
+            setCouponStatus({
+              success: false,
+              message: 'Please sign in above before redeeming a free-access coupon.',
+            });
+            return;
+          }
           const res = await subscriptionService.redeemCoupon(
             code,
             emailForCoupon,
@@ -454,6 +462,16 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
     e.preventDefault();
     setPaymentErrorMsg(null);
     setPaymentSubmittedMsg(null);
+    const email = authEmail.trim();
+    if (!email || !email.includes('@')) {
+      setPaymentErrorMsg('Please sign in with your account above before submitting a payment.');
+      return;
+    }
+    const cleanPayerUpi = payerUpiId.trim();
+    if (!cleanPayerUpi || !cleanPayerUpi.includes('@')) {
+      setPaymentErrorMsg('Please enter a valid Payer UPI ID (e.g. name@upi).');
+      return;
+    }
     const cleanUtr = utrNumber.trim();
     if (!cleanUtr || cleanUtr.length < 8) {
       setPaymentErrorMsg('Please enter your UPI Transaction Reference (UTR) number (at least 8 characters).');
@@ -461,12 +479,10 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
     }
     setPaymentSubmitting(true);
     try {
-      const email =
-        authEmail.trim() || `${name.trim().toLowerCase().replace(/\s+/g, '') || 'student'}@gmail.com`;
       await subscriptionService.submitUpiPayment({
         studentEmail: email,
         studentName: name.trim() || 'Scholar',
-        payerUpiId: payerUpiId.trim() || 'student@upi',
+        payerUpiId: cleanPayerUpi,
         utrNumber: cleanUtr,
         plan: selectedTier,
         duration: billingCycle,
@@ -1312,18 +1328,26 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
                     {selectedTier !== 'free' && (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                         <div className="flex flex-col items-center text-center space-y-2">
-                          <img
-                            src={verifiedQrImage}
-                            alt="UPI QR Code"
-                            className="w-36 h-36 object-contain rounded-lg bg-white p-1 border border-slate-200"
-                          />
+                          {verifiedQrImage ? (
+                            <img
+                              src={verifiedQrImage}
+                              alt="UPI QR Code"
+                              className="w-36 h-36 object-contain rounded-lg bg-white p-1 border border-slate-200"
+                            />
+                          ) : (
+                            <div className="w-36 h-36 rounded-lg bg-white p-2 border border-slate-200 flex flex-col items-center justify-center text-slate-400 text-[11px] gap-1">
+                              <QrCode className="w-8 h-8" />
+                              <span>{merchantUpi ? 'Pay via UPI ID' : 'Loading QR...'}</span>
+                            </div>
+                          )}
                           <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                            {merchantName} · {merchantUpi}
+                            {merchantName} · {merchantUpi || 'Loading UPI...'}
                           </div>
                           <button
                             type="button"
                             onClick={handleCopyUpi}
-                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 cursor-pointer"
+                            disabled={!merchantUpi}
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 cursor-pointer disabled:opacity-40"
                           >
                             {copiedUpi ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                             <span>{copiedUpi ? 'Copied UPI ID' : 'Copy UPI ID'}</span>

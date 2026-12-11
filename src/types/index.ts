@@ -238,6 +238,7 @@ export type AppView =
   | 'landing'
   | 'dashboard'
   | 'syllabus'
+  | 'mindmap'
   | 'upsc_hub'
   | 'ncert_hub'
   | 'generator'

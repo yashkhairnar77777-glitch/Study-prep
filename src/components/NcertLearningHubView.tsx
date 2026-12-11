@@ -34,6 +34,7 @@ import {
   Square,
   Star,
 } from 'lucide-react';
+import { copyToClipboard } from '../lib/clipboard';
 import {
   UserProfile,
   SubjectCategory,
@@ -1022,7 +1023,7 @@ Do not introduce unnecessary complex college jargon. Directly answer the student
                             <button
                               type="button"
                               onClick={() => {
-                                navigator.clipboard.writeText(formula);
+                                void copyToClipboard(formula);
                                 showToast('Formula copied to clipboard!');
                               }}
                               className="p-1.5 rounded-lg text-slate-400 hover:text-amber-400 transition-colors cursor-pointer"

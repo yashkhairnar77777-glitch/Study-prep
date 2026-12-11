@@ -94,8 +94,8 @@ export const PricingView: React.FC<PricingViewProps> = ({
       setFamilyDiscountPercent(catalogRes.familyDiscountPercent ?? 25);
       setMerchantConfig(catalogRes.merchantConfig as MerchantPaymentConfig);
       setEntitlements(entRes.entitlements);
-    } catch (err) {
-      console.warn('Failed to load billing catalog:', err);
+    } catch {
+      // Catalog load failure handled gracefully via empty state
     } finally {
       setLoading(false);
     }
@@ -134,10 +134,8 @@ export const PricingView: React.FC<PricingViewProps> = ({
     if (!code) return;
 
     try {
-      const val = await subscriptionService.validateCoupon(
-        code,
-        userProfile.email || 'student@oryqen.ai'
-      );
+      const accountEmail = (userProfile.email || '').trim();
+      const val = await subscriptionService.validateCoupon(code, accountEmail);
       if (!val || !val.isValid) {
         setCouponStatus({
           success: false,
@@ -147,7 +145,7 @@ export const PricingView: React.FC<PricingViewProps> = ({
         if (val.isFreeAccess || val.freePlan) {
           const res = await subscriptionService.redeemCoupon(
             code,
-            userProfile.email || 'student@oryqen.ai',
+            accountEmail,
             userProfile.name,
             undefined,
             activeProductId

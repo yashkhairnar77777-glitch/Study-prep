@@ -129,6 +129,8 @@ export const hasFeatureAccess = (currentTier: SubscriptionTier, feature: Feature
   return hasTierAccess(currentTier, req.requiredTier);
 };
 
+let inMemoryAdminToken: string | null = null;
+
 async function authHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
   const headers: Record<string, string> = { ...(extra || {}) };
   const token = await getFirebaseIdToken();
@@ -136,6 +138,16 @@ async function authHeaders(extra?: Record<string, string>): Promise<Record<strin
     headers['Authorization'] = `Bearer ${token}`;
   }
   return headers;
+}
+
+async function safeParseJson(res: Response): Promise<any> {
+  try {
+    const text = await res.text();
+    if (!text) return null;
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 export interface AdminAnalyticsSummary {
@@ -168,9 +180,9 @@ export const subscriptionService = {
     const res = await fetch('/api/billing/catalog', {
       headers: await authHeaders(),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to load billing catalog');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to load billing catalog');
     }
     return {
       products: json.products || [],
@@ -181,17 +193,16 @@ export const subscriptionService = {
   },
 
   async getEntitlements(
-    studentEmail?: string,
+    _studentEmail?: string,
     productId: ProductId = 'school'
   ): Promise<{ entitlements: EntitlementSummary; verifiedIdentity: boolean }> {
     const headers = await authHeaders({
       'x-product-id': productId,
-      ...(studentEmail ? { 'x-student-email': studentEmail } : {}),
     });
     const res = await fetch('/api/billing/entitlements', { headers });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to fetch entitlements');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to fetch entitlements');
     }
     return {
       entitlements: json.entitlements,
@@ -200,7 +211,7 @@ export const subscriptionService = {
   },
 
   async getUsageSummary(
-    studentEmail?: string,
+    _studentEmail?: string,
     productId: ProductId = 'school'
   ): Promise<{
     activeProductId: ProductId;
@@ -209,12 +220,11 @@ export const subscriptionService = {
   }> {
     const headers = await authHeaders({
       'x-product-id': productId,
-      ...(studentEmail ? { 'x-student-email': studentEmail } : {}),
     });
     const res = await fetch('/api/usage/summary', { headers });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to fetch usage summary');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to fetch usage summary');
     }
     return {
       activeProductId: json.activeProductId,
@@ -230,9 +240,9 @@ export const subscriptionService = {
     merchantConfig: Partial<MerchantPaymentConfig>;
   }> {
     const res = await fetch('/api/subscription/plans');
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to fetch subscription plans');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to fetch subscription plans');
     }
     return {
       plans: json.plans || [],
@@ -243,7 +253,7 @@ export const subscriptionService = {
   },
 
   async getStatus(
-    studentEmail?: string,
+    _studentEmail?: string,
     productId: ProductId = 'school'
   ): Promise<{
     subscription: StudentSubscription;
@@ -255,12 +265,11 @@ export const subscriptionService = {
   }> {
     const headers = await authHeaders({
       'x-product-id': productId,
-      ...(studentEmail ? { 'x-student-email': studentEmail } : {}),
     });
     const res = await fetch('/api/subscription/status', { headers });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to fetch subscription status');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to fetch subscription status');
     }
     return {
       subscription: json.subscription,
@@ -282,16 +291,15 @@ export const subscriptionService = {
   }): Promise<{ order: PaymentOrder; merchantConfig: Partial<MerchantPaymentConfig> }> {
     const headers = await authHeaders({
       'Content-Type': 'application/json',
-      ...(payload.studentEmail ? { 'x-student-email': payload.studentEmail } : {}),
     });
     const res = await fetch('/api/payments/orders', {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to create server payment order');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to create server payment order');
     }
     return {
       order: json.order,
@@ -316,16 +324,15 @@ export const subscriptionService = {
   }): Promise<{ message: string; paymentRequest: PaymentRequest }> {
     const headers = await authHeaders({
       'Content-Type': 'application/json',
-      'x-student-email': payload.studentEmail,
     });
     const res = await fetch('/api/payments/request', {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to submit payment request');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to submit payment request');
     }
     return {
       message: json.message,
@@ -333,18 +340,16 @@ export const subscriptionService = {
     };
   },
 
-  async getMyRequests(studentEmail: string): Promise<{
+  async getMyRequests(_studentEmail?: string): Promise<{
     requests: PaymentRequest[];
     orders: PaymentOrder[];
     redemptions: CouponRedemption[];
   }> {
-    const headers = await authHeaders({
-      'x-student-email': studentEmail,
-    });
+    const headers = await authHeaders();
     const res = await fetch('/api/payments/my-requests', { headers });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to fetch payment history');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to fetch payment history');
     }
     return {
       requests: json.requests || [],
@@ -355,21 +360,20 @@ export const subscriptionService = {
 
   async validateCoupon(
     code: string,
-    studentEmail: string,
+    studentEmail?: string,
     targetPlan?: SubscriptionTier
   ): Promise<CouponValidationResult> {
     try {
       const headers = await authHeaders({
         'Content-Type': 'application/json',
-        ...(studentEmail ? { 'x-student-email': studentEmail } : {}),
       });
       const res = await fetch('/api/coupons/validate', {
         method: 'POST',
         headers,
         body: JSON.stringify({ code: code.trim().toUpperCase(), studentEmail, targetPlan }),
       });
-      const json = await res.json();
-      const val = json.validation || {};
+      const json = await safeParseJson(res);
+      const val = json?.validation || {};
       const freePlan =
         val.freePlan ||
         val.freePlanGranted ||
@@ -377,10 +381,10 @@ export const subscriptionService = {
       const isFree = Boolean(
         val.isFreeAccess || freePlan || val.coupon?.type === 'free_plus' || val.coupon?.type === 'free_pro'
       );
-      const errorMsg = val.error || json.error;
+      const errorMsg = val.error || json?.error;
 
       return {
-        isValid: Boolean(json.success && val.isValid !== false),
+        isValid: Boolean(json?.success && val.isValid !== false),
         error: errorMsg,
         reason: errorMsg || 'Invalid or expired coupon code.',
         coupon: val.coupon,
@@ -406,7 +410,7 @@ export const subscriptionService = {
 
   async redeemCoupon(
     code: string,
-    studentEmail: string,
+    studentEmail?: string,
     studentName?: string,
     targetPlan?: SubscriptionTier,
     productId: ProductId = 'school'
@@ -422,16 +426,15 @@ export const subscriptionService = {
     const headers = await authHeaders({
       'Content-Type': 'application/json',
       'x-product-id': productId,
-      ...(studentEmail ? { 'x-student-email': studentEmail } : {}),
     });
     const res = await fetch('/api/coupons/redeem', {
       method: 'POST',
       headers,
       body: JSON.stringify({ code: code.trim().toUpperCase(), studentEmail, studentName, targetPlan }),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Coupon redemption failed');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Coupon redemption failed');
     }
 
     if (json.planGranted) {
@@ -444,9 +447,7 @@ export const subscriptionService = {
             detail: { plan: json.planGranted, subscription: json.subscription },
           })
         );
-      } catch (e) {
-        console.warn('Profile sync after coupon redemption warning:', e);
-      }
+      } catch {}
     }
 
     return json;
@@ -461,9 +462,9 @@ export const subscriptionService = {
   }> {
     const headers = await authHeaders();
     const res = await fetch('/api/family/status', { headers });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to load Family Plan status');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to load Family Plan status');
     }
     return {
       family: json.family || null,
@@ -480,9 +481,9 @@ export const subscriptionService = {
       headers,
       body: JSON.stringify({ invitedEmail }),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to create family invitation');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to create family invitation');
     }
     return json.invitation;
   },
@@ -493,9 +494,9 @@ export const subscriptionService = {
       method: 'POST',
       headers,
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to accept family invitation');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to accept family invitation');
     }
     return { message: json.message, family: json.family };
   },
@@ -506,9 +507,9 @@ export const subscriptionService = {
       method: 'POST',
       headers,
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to revoke invitation');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to revoke invitation');
     }
   },
 
@@ -518,9 +519,9 @@ export const subscriptionService = {
       method: 'POST',
       headers,
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to remove family member');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to remove family member');
     }
     return { message: json.message, family: json.family };
   },
@@ -531,39 +532,51 @@ export const subscriptionService = {
       method: 'POST',
       headers,
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to transfer family ownership');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to transfer family ownership');
     }
     return { message: json.message, family: json.family };
   },
 
-  // --- ADMIN AUTHENTICATION & MANAGEMENT ---
+  // --- ADMIN AUTHENTICATION & MANAGEMENT (IN-MEMORY TOKEN ONLY) ---
   getAdminAuthToken(): string | null {
     try {
-      return sessionStorage.getItem('oryqen_admin_token');
-    } catch {
-      return null;
-    }
+      sessionStorage.removeItem('oryqen_admin_token');
+    } catch {}
+    return inMemoryAdminToken;
   },
 
   setAdminAuthToken(token: string): void {
-    try {
-      sessionStorage.setItem('oryqen_admin_token', token);
-    } catch {}
-  },
-
-  clearAdminAuthToken(): void {
+    inMemoryAdminToken = token;
     try {
       sessionStorage.removeItem('oryqen_admin_token');
     } catch {}
   },
 
-  async getAdminHeaders(adminEmail: string): Promise<Record<string, string>> {
+  clearAdminAuthToken(): void {
+    inMemoryAdminToken = null;
+    try {
+      sessionStorage.removeItem('oryqen_admin_token');
+    } catch {}
+  },
+
+  async logoutAdmin(): Promise<void> {
+    const token = this.getAdminAuthToken();
+    this.clearAdminAuthToken();
+    if (!token) return;
+    try {
+      await fetch('/api/admin/auth/logout', {
+        method: 'POST',
+        headers: await authHeaders({ 'x-admin-token': token }),
+      });
+    } catch {}
+  },
+
+  async getAdminHeaders(_adminEmail?: string): Promise<Record<string, string>> {
     const token = this.getAdminAuthToken() || '';
     return authHeaders({
-      'x-admin-email': adminEmail,
-      'x-admin-token': token,
+      ...(token ? { 'x-admin-token': token } : {}),
     });
   },
 
@@ -576,9 +589,9 @@ export const subscriptionService = {
     const res = await fetch('/api/admin/auth/status', {
       headers: await authHeaders(),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to check admin auth status');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to check admin auth status');
     }
     return {
       requiresBootstrap: Boolean(json.requiresBootstrap),
@@ -598,7 +611,7 @@ export const subscriptionService = {
       headers,
       body: JSON.stringify({ passcode, email }),
     });
-    const json = await res.json();
+    const json = (await safeParseJson(res)) || { success: false, error: 'Failed to configure administrator passcode' };
     if (res.ok && json.success && json.token) {
       this.setAdminAuthToken(json.token);
     }
@@ -611,7 +624,7 @@ export const subscriptionService = {
       method: 'POST',
       headers,
     });
-    const json = await res.json();
+    const json = (await safeParseJson(res)) || { success: false, error: 'Firebase admin verification failed' };
     if (res.ok && json.success && json.token) {
       this.setAdminAuthToken(json.token);
     }
@@ -628,7 +641,7 @@ export const subscriptionService = {
       headers,
       body: JSON.stringify({ password, email }),
     });
-    const json = await res.json();
+    const json = (await safeParseJson(res)) || { success: false, error: 'Authentication failed' };
     if (res.ok && json.success && json.token) {
       this.setAdminAuthToken(json.token);
     }
@@ -646,11 +659,11 @@ export const subscriptionService = {
     const res = await fetch(`/api/admin/payments?${query.toString()}`, {
       headers: await this.getAdminHeaders(adminEmail),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to load payments for admin');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to load payments for admin');
     }
-    return json.requests;
+    return json.requests || [];
   },
 
   async reviewPayment(
@@ -666,7 +679,7 @@ export const subscriptionService = {
     }
   ): Promise<{ message: string; paymentRequest: PaymentRequest; subscription?: StudentSubscription }> {
     const headers = await this.getAdminHeaders(adminEmail);
-    const res = await fetch(`/api/admin/payments/${requestId}/review`, {
+    const res = await fetch(`/api/admin/payments/${encodeURIComponent(requestId)}/review`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -674,9 +687,9 @@ export const subscriptionService = {
       },
       body: JSON.stringify(data),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to review payment request');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to review payment request');
     }
     return json;
   },
@@ -685,13 +698,13 @@ export const subscriptionService = {
     const res = await fetch('/api/admin/coupons', {
       headers: await this.getAdminHeaders(adminEmail),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to load admin coupons');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to load admin coupons');
     }
     return {
-      coupons: json.coupons,
-      redemptions: json.redemptions,
+      coupons: json.coupons || [],
+      redemptions: json.redemptions || [],
     };
   },
 
@@ -705,21 +718,21 @@ export const subscriptionService = {
       },
       body: JSON.stringify(payload),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to create coupon');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to create coupon');
     }
     return json.coupon;
   },
 
   async toggleCouponActive(adminEmail: string, couponId: string): Promise<Coupon> {
-    const res = await fetch(`/api/admin/coupons/${couponId}/toggle`, {
+    const res = await fetch(`/api/admin/coupons/${encodeURIComponent(couponId)}/toggle`, {
       method: 'PATCH',
       headers: await this.getAdminHeaders(adminEmail),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to toggle coupon status');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to toggle coupon status');
     }
     return json.coupon;
   },
@@ -739,11 +752,11 @@ export const subscriptionService = {
       },
       body: JSON.stringify({ planId, monthlyPrice, yearlyPrice }),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to update plan price');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to update plan price');
     }
-    return json.plans;
+    return json.plans || [];
   },
 
   async updateProductPlan(
@@ -757,7 +770,7 @@ export const subscriptionService = {
     }
   ): Promise<{ productPlan: ProductPlanConfig; products: ProductPlanConfig[] }> {
     const headers = await this.getAdminHeaders(adminEmail);
-    const res = await fetch(`/api/admin/product-plans/${productId}`, {
+    const res = await fetch(`/api/admin/product-plans/${encodeURIComponent(productId)}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -765,11 +778,11 @@ export const subscriptionService = {
       },
       body: JSON.stringify(payload),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to update product plan');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to update product plan');
     }
-    return { productPlan: json.productPlan, products: json.products };
+    return { productPlan: json.productPlan, products: json.products || [] };
   },
 
   async updateFamilyDiscount(adminEmail: string, familyDiscountPercent: number): Promise<number> {
@@ -782,9 +795,9 @@ export const subscriptionService = {
       },
       body: JSON.stringify({ familyDiscountPercent }),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to update family discount');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to update family discount');
     }
     return Number(json.familyDiscountPercent);
   },
@@ -796,9 +809,9 @@ export const subscriptionService = {
     const res = await fetch('/api/admin/subscriptions', {
       headers: await this.getAdminHeaders(adminEmail),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to load subscriptions');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to load subscriptions');
     }
     return {
       productSubscriptions: json.productSubscriptions || [],
@@ -824,9 +837,9 @@ export const subscriptionService = {
       },
       body: JSON.stringify(payload),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to grant product subscription');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to grant product subscription');
     }
     return json.subscription;
   },
@@ -845,9 +858,9 @@ export const subscriptionService = {
       },
       body: JSON.stringify({ studentEmail, productId }),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to revoke product subscription');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to revoke product subscription');
     }
   },
 
@@ -859,9 +872,9 @@ export const subscriptionService = {
     const res = await fetch('/api/admin/analytics', {
       headers: await this.getAdminHeaders(adminEmail),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to load admin analytics');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to load admin analytics');
     }
     return {
       analytics: json.analytics,
@@ -874,11 +887,22 @@ export const subscriptionService = {
     const res = await fetch('/api/admin/audit-logs', {
       headers: await this.getAdminHeaders(adminEmail),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to retrieve audit logs');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to retrieve audit logs');
     }
-    return json.logs;
+    return json.logs || [];
+  },
+
+  async getAdminMerchantConfig(adminEmail: string): Promise<MerchantPaymentConfig> {
+    const res = await fetch('/api/admin/config', {
+      headers: await this.getAdminHeaders(adminEmail),
+    });
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to retrieve merchant configuration');
+    }
+    return json.merchantConfig;
   },
 
   async updateMerchantConfig(
@@ -894,11 +918,10 @@ export const subscriptionService = {
       },
       body: JSON.stringify(config),
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.error || 'Failed to update merchant configuration');
+    const json = await safeParseJson(res);
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.error || 'Failed to update merchant configuration');
     }
     return json.merchantConfig;
   },
 };
-

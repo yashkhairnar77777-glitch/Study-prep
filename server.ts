@@ -4,9 +4,13 @@ import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import { studyService } from './server/studyService.js';
 import { orchestrator } from './server/providers/orchestrator.js';
-import { subscriptionStore } from './server/subscriptionStore.js';
+import {
+  subscriptionStore,
+  validateBase64ImageMagicBytes,
+} from './server/subscriptionStore.js';
 import {
   attachOptionalFirebaseAuth,
+  isFirebaseVerificationConfigured,
   requireVerifiedFirebaseAuth,
 } from './server/auth/firebaseTokenVerifier.js';
 import { createRateLimitMiddleware } from './server/auth/rateLimiter.js';
@@ -15,12 +19,37 @@ import { ProductId, UsageMetricKey } from './server/payments/types.js';
 dotenv.config();
 
 const app = express();
+app.set('trust proxy', 1);
 // Runtime Environment requires dev server to run strictly on port 3000
 const PORT = 3000;
 
-// Request body parser with 25MB limit for photo uploads
-app.use(express.json({ limit: '25mb' }));
-app.use(express.urlencoded({ extended: true, limit: '25mb' }));
+// Baseline security headers
+app.use((_req: Request, res: Response, next: () => void) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
+  next();
+});
+
+// Tight global 1MB JSON limit; allow 15MB strictly on photo/document/screenshot upload endpoints
+const standardJsonParser = express.json({ limit: '1mb' });
+const uploadJsonParser = express.json({ limit: '15mb' });
+const LARGE_UPLOAD_PATHS = new Set([
+  '/api/solve-photo',
+  '/api/study-generator/ocr',
+  '/api/analyze-doc',
+  '/api/payments/request',
+]);
+app.use((req, res, next) => {
+  if (LARGE_UPLOAD_PATHS.has(req.path)) {
+    uploadJsonParser(req, res, next);
+  } else {
+    standardJsonParser(req, res, next);
+  }
+});
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // Attach verified Firebase Auth user whenever Authorization Bearer token is present
 app.use('/api', attachOptionalFirebaseAuth);
@@ -45,8 +74,9 @@ const billingRateLimit = createRateLimitMiddleware({
 
 /**
  * Resolves caller identity cleanly:
- * - If authenticated via Firebase ID Token, ALWAYS trusts token email & uid (ignoring spoofable headers/body).
- * - Otherwise falls back to local preview student identifier without elevating privileges.
+ * - If authenticated via Firebase ID Token, ALWAYS trusts token email & uid.
+ * - Otherwise scopes anonymous preview requests strictly by client IP so header spoofing
+ *   cannot access victim data or bypass daily/monthly usage quotas.
  */
 const resolveActorIdentity = (req: Request): { email: string; uid?: string; isVerified: boolean } => {
   if (req.authUser) {
@@ -56,13 +86,9 @@ const resolveActorIdentity = (req: Request): { email: string; uid?: string; isVe
       isVerified: true,
     };
   }
-  const candidate =
-    (req.headers['x-student-email'] as string) ||
-    (req.query.studentEmail as string) ||
-    (typeof req.body?.studentEmail === 'string' ? req.body.studentEmail : '') ||
-    'student@oryqen.ai';
+  const rawIp = (req.ip || req.socket.remoteAddress || 'unknown').replace(/[^a-zA-Z0-9._-]/g, '_');
   return {
-    email: subscriptionStore.normalizeEmail(candidate),
+    email: `guest-${rawIp}@guest.oryqen.local`,
     uid: undefined,
     isVerified: false,
   };
@@ -77,16 +103,22 @@ const resolveRequestProductId = (req: Request): ProductId => {
 };
 
 const getRequestAdminEmail = (req: Request): string => {
-  if (req.authUser?.email) return req.authUser.email;
-  const adminToken = (req.headers['x-admin-token'] as string) || (req.query.adminToken as string);
+  if (!isFirebaseVerificationConfigured() || !subscriptionStore.isAdminAllowlistConfigured()) {
+    return '';
+  }
+  if (req.authUser) {
+    if (
+      req.authUser.email &&
+      req.authUser.emailVerified === true &&
+      subscriptionStore.isAuthorizedAdmin(req.authUser.email)
+    ) {
+      return req.authUser.email;
+    }
+    return '';
+  }
+  const adminToken = req.headers['x-admin-token'] as string | undefined;
   const sessionEmail = subscriptionStore.getAdminSessionEmail(adminToken);
-  if (sessionEmail) return sessionEmail;
-  return (
-    (req.headers['x-admin-email'] as string) ||
-    (req.headers['x-student-email'] as string) ||
-    req.body?.adminEmail ||
-    ''
-  );
+  return sessionEmail || '';
 };
 
 const getPublicMerchantConfig = () => {
@@ -95,10 +127,6 @@ const getPublicMerchantConfig = () => {
     merchantUpiId: merchantConfig.merchantUpiId,
     merchantName: merchantConfig.merchantName,
     merchantBank: merchantConfig.merchantBank,
-    accountNumber: merchantConfig.accountNumber,
-    ifscCode: merchantConfig.ifscCode,
-    accountType: merchantConfig.accountType,
-    branchName: merchantConfig.branchName,
     qrImageUrl: merchantConfig.qrImageUrl,
     instructions: merchantConfig.instructions,
   };
@@ -142,10 +170,7 @@ function validateBase64Image(imageBase64: string, mimeType?: string, maxChars = 
   if (imageBase64.length > maxChars) {
     return 'Image file exceeds the maximum allowed upload size (10 MB).';
   }
-  if (mimeType && !/^image\/(png|jpeg|jpg|webp|gif)$/i.test(mimeType)) {
-    return 'Unsupported image format. Please upload PNG, JPEG, or WebP.';
-  }
-  return null;
+  return validateBase64ImageMagicBytes(imageBase64, mimeType);
 }
 
 // --- HEALTH ---
@@ -173,7 +198,7 @@ app.get('/api/billing/catalog', (_req: Request, res: Response) => {
   }
 });
 
-app.get('/api/billing/entitlements', (req: Request, res: Response) => {
+app.get('/api/billing/entitlements', billingRateLimit, (req: Request, res: Response) => {
   try {
     const actor = resolveActorIdentity(req);
     const activeProductId = resolveRequestProductId(req);
@@ -182,18 +207,24 @@ app.get('/api/billing/entitlements', (req: Request, res: Response) => {
       activeProductId,
       actor.uid
     );
+    summary.isAdmin = Boolean(
+      isFirebaseVerificationConfigured() &&
+        actor.isVerified &&
+        req.authUser?.emailVerified === true &&
+        subscriptionStore.isAuthorizedAdmin(actor.email)
+    );
     res.json({
       success: true,
       entitlements: summary,
       verifiedIdentity: actor.isVerified,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to fetch entitlements';
-    res.status(500).json({ success: false, error: message });
+    console.error('[API /api/billing/entitlements error]:', err);
+    res.status(500).json({ success: false, error: 'Failed to fetch entitlements' });
   }
 });
 
-app.get('/api/usage/summary', (req: Request, res: Response) => {
+app.get('/api/usage/summary', billingRateLimit, (req: Request, res: Response) => {
   try {
     const actor = resolveActorIdentity(req);
     const activeProductId = resolveRequestProductId(req);
@@ -209,8 +240,8 @@ app.get('/api/usage/summary', (req: Request, res: Response) => {
       products: summary.products,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to fetch usage summary';
-    res.status(500).json({ success: false, error: message });
+    console.error('[API /api/usage/summary error]:', err);
+    res.status(500).json({ success: false, error: 'Failed to fetch usage summary' });
   }
 });
 
@@ -225,12 +256,12 @@ app.get('/api/subscription/plans', (_req: Request, res: Response) => {
       merchantConfig: getPublicMerchantConfig(),
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to fetch plans';
-    res.status(500).json({ success: false, error: message });
+    console.error('[API /api/subscription/plans error]:', err);
+    res.status(500).json({ success: false, error: 'Failed to fetch plans' });
   }
 });
 
-app.get('/api/subscription/status', (req: Request, res: Response) => {
+app.get('/api/subscription/status', billingRateLimit, (req: Request, res: Response) => {
   try {
     const actor = resolveActorIdentity(req);
     const activeProductId = resolveRequestProductId(req);
@@ -241,7 +272,13 @@ app.get('/api/subscription/status', (req: Request, res: Response) => {
       actor.uid
     );
     const planConfig = subscriptionStore.getPlan(subscription.plan);
-    const isAdmin = subscriptionStore.isAuthorizedAdmin(actor.email);
+    const isAdmin = Boolean(
+      isFirebaseVerificationConfigured() &&
+        actor.isVerified &&
+        req.authUser?.emailVerified === true &&
+        subscriptionStore.isAuthorizedAdmin(actor.email)
+    );
+    entitlements.isAdmin = isAdmin;
 
     res.json({
       success: true,
@@ -253,120 +290,135 @@ app.get('/api/subscription/status', (req: Request, res: Response) => {
       merchantConfig: getPublicMerchantConfig(),
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to get subscription status';
-    res.status(500).json({ success: false, error: message });
+    console.error('[API /api/subscription/status error]:', err);
+    res.status(500).json({ success: false, error: 'Failed to get subscription status' });
   }
 });
 
-// Server-generated Payment Order (never trust frontend amounts or discounts)
-app.post('/api/payments/orders', billingRateLimit, (req: Request, res: Response) => {
-  try {
-    const actor = resolveActorIdentity(req);
-    const {
-      productIds,
-      isFamilyBundle,
-      billingDuration,
-      couponCode,
-      studentName,
-    } = req.body || {};
+// Server-generated Payment Order (requires verified auth, never trusts client amounts or discounts)
+app.post(
+  '/api/payments/orders',
+  requireVerifiedFirebaseAuth,
+  billingRateLimit,
+  (req: Request, res: Response) => {
+    try {
+      const actor = resolveActorIdentity(req);
+      const {
+        productIds,
+        isFamilyBundle,
+        billingDuration,
+        couponCode,
+        studentName,
+      } = req.body || {};
 
-    if (!Array.isArray(productIds) || productIds.length === 0) {
-      res.status(400).json({
-        success: false,
-        error: 'At least one ORYQEN product must be selected to create a payment order.',
+      if (!Array.isArray(productIds) || productIds.length === 0) {
+        res.status(400).json({
+          success: false,
+          error: 'At least one ORYQEN product must be selected to create a payment order.',
+        });
+        return;
+      }
+
+      const result = subscriptionStore.createPaymentOrder({
+        userUid: actor.uid,
+        studentEmail: actor.email,
+        studentName: typeof studentName === 'string' ? studentName : req.authUser?.name,
+        productIds,
+        isFamilyBundle: Boolean(isFamilyBundle),
+        billingDuration: billingDuration === 'yearly' ? 'yearly' : 'monthly',
+        couponCode: typeof couponCode === 'string' ? couponCode : undefined,
       });
-      return;
+
+      if (!result.success || !result.order) {
+        res.status(400).json({ success: false, error: result.error || 'Could not create order.' });
+        return;
+      }
+
+      res.json({
+        success: true,
+        order: result.order,
+        merchantConfig: getPublicMerchantConfig(),
+      });
+    } catch (err: unknown) {
+      console.error('[API /api/payments/orders error]:', err);
+      res.status(500).json({ success: false, error: 'Failed to create payment order' });
     }
+  }
+);
 
-    const result = subscriptionStore.createPaymentOrder({
-      userUid: actor.uid,
-      studentEmail: actor.email,
-      studentName: typeof studentName === 'string' ? studentName : req.authUser?.name,
-      productIds,
-      isFamilyBundle: Boolean(isFamilyBundle),
-      billingDuration: billingDuration === 'yearly' ? 'yearly' : 'monthly',
-      couponCode: typeof couponCode === 'string' ? couponCode : undefined,
-    });
+// Submit manual UPI payment request (requires verified auth, binds to server order)
+app.post(
+  '/api/payments/request',
+  requireVerifiedFirebaseAuth,
+  billingRateLimit,
+  async (req: Request, res: Response) => {
+    try {
+      const actor = resolveActorIdentity(req);
+      const {
+        orderId,
+        studentName,
+        payerUpiId,
+        utrNumber,
+        plan,
+        productIds,
+        isFamilyBundle,
+        duration,
+        couponCodeApplied,
+        screenshotBase64,
+      } = req.body || {};
 
-    if (!result.success || !result.order) {
-      res.status(400).json({ success: false, error: result.error || 'Could not create order.' });
-      return;
+      const result = subscriptionStore.createPaymentRequest({
+        orderId,
+        userUid: actor.uid,
+        studentEmail: actor.email,
+        studentName: studentName || req.authUser?.name || 'Student',
+        payerUpiId,
+        utrNumber,
+        plan: plan || 'pro',
+        productIds,
+        isFamilyBundle: Boolean(isFamilyBundle),
+        duration: duration === 'yearly' ? 'yearly' : 'monthly',
+        couponCodeApplied,
+        screenshotBase64,
+      });
+
+      if (!result.success) {
+        res.status(400).json({ success: false, error: result.error });
+        return;
+      }
+
+      res.json({
+        success: true,
+        message: 'Payment request submitted successfully for manual verification.',
+        paymentRequest: result.request,
+      });
+    } catch (err: unknown) {
+      console.error('[API /api/payments/request error]:', err);
+      res.status(500).json({ success: false, error: 'Failed to submit payment request' });
     }
-
-    res.json({
-      success: true,
-      order: result.order,
-      merchantConfig: getPublicMerchantConfig(),
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to create payment order';
-    res.status(500).json({ success: false, error: message });
   }
-});
+);
 
-// Submit manual UPI payment request (binds to server order & ignores client-supplied amount)
-app.post('/api/payments/request', billingRateLimit, async (req: Request, res: Response) => {
-  try {
-    const actor = resolveActorIdentity(req);
-    const {
-      orderId,
-      studentName,
-      payerUpiId,
-      utrNumber,
-      plan,
-      productIds,
-      isFamilyBundle,
-      duration,
-      couponCodeApplied,
-      screenshotBase64,
-    } = req.body || {};
-
-    const result = subscriptionStore.createPaymentRequest({
-      orderId,
-      userUid: actor.uid,
-      studentEmail: actor.email,
-      studentName: studentName || req.authUser?.name || 'Student',
-      payerUpiId,
-      utrNumber,
-      plan: plan || 'pro',
-      productIds,
-      isFamilyBundle: Boolean(isFamilyBundle),
-      duration: duration === 'yearly' ? 'yearly' : 'monthly',
-      couponCodeApplied,
-      screenshotBase64,
-    });
-
-    if (!result.success) {
-      res.status(400).json({ success: false, error: result.error });
-      return;
+// Student's own payment history & server orders (strictly requires verified auth)
+app.get(
+  '/api/payments/my-requests',
+  requireVerifiedFirebaseAuth,
+  billingRateLimit,
+  (req: Request, res: Response) => {
+    try {
+      const actor = resolveActorIdentity(req);
+      const requests = subscriptionStore.getPaymentRequests({ studentEmail: actor.email });
+      const orders = subscriptionStore.getPaymentOrders({ studentEmail: actor.email });
+      const redemptions = subscriptionStore.getRedemptions({ studentEmail: actor.email });
+      res.json({ success: true, requests, orders, redemptions });
+    } catch (err: unknown) {
+      console.error('[API /api/payments/my-requests error]:', err);
+      res.status(500).json({ success: false, error: 'Failed to fetch payment history' });
     }
-
-    res.json({
-      success: true,
-      message: 'Payment request submitted successfully for manual verification.',
-      paymentRequest: result.request,
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to submit payment request';
-    res.status(500).json({ success: false, error: message });
   }
-});
+);
 
-// Student's own payment history & server orders
-app.get('/api/payments/my-requests', (req: Request, res: Response) => {
-  try {
-    const actor = resolveActorIdentity(req);
-    const requests = subscriptionStore.getPaymentRequests({ studentEmail: actor.email });
-    const orders = subscriptionStore.getPaymentOrders({ studentEmail: actor.email });
-    const redemptions = subscriptionStore.getRedemptions({ studentEmail: actor.email });
-    res.json({ success: true, requests, orders, redemptions });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to fetch payment history';
-    res.status(500).json({ success: false, error: message });
-  }
-});
-
-// Validate Coupon
+// Validate Coupon (sanitized response without admin creator PII or redemption metrics)
 app.post('/api/coupons/validate', billingRateLimit, (req: Request, res: Response) => {
   try {
     const actor = resolveActorIdentity(req);
@@ -378,59 +430,83 @@ app.post('/api/coupons/validate', billingRateLimit, (req: Request, res: Response
     }
 
     const validation = subscriptionStore.validateCoupon(code, actor.email, targetPlan);
+    const safeCouponPreview = validation.coupon
+      ? {
+          code: validation.coupon.code,
+          type: validation.coupon.type,
+          discountValue: validation.coupon.discountValue,
+          durationDays: validation.coupon.durationDays,
+          targetPlan: validation.coupon.targetPlan,
+          description: validation.coupon.description,
+        }
+      : undefined;
+
     res.json({
       success: validation.isValid,
       validation: {
-        ...validation,
-        reason: validation.error,
+        isValid: validation.isValid,
+        coupon: safeCouponPreview,
+        discountPercent: validation.discountPercent,
+        discountAmount: validation.discountAmount,
+        isFreeAccess: validation.isFreeAccess,
+        freePlanGranted: validation.freePlanGranted,
         freePlan: validation.freePlanGranted,
+        durationDays: validation.durationDays,
+        error: validation.error,
+        reason: validation.error,
+        description: validation.coupon?.description,
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to validate coupon';
-    res.status(500).json({ success: false, error: message });
+    console.error('[API /api/coupons/validate error]:', err);
+    res.status(500).json({ success: false, error: 'Failed to validate coupon' });
   }
 });
 
-// Redeem Coupon
-app.post('/api/coupons/redeem', billingRateLimit, (req: Request, res: Response) => {
-  try {
-    const actor = resolveActorIdentity(req);
-    const productId = resolveRequestProductId(req);
-    const { code, studentName, targetPlan } = req.body || {};
+// Redeem Coupon (requires verified Firebase auth)
+app.post(
+  '/api/coupons/redeem',
+  requireVerifiedFirebaseAuth,
+  billingRateLimit,
+  (req: Request, res: Response) => {
+    try {
+      const actor = resolveActorIdentity(req);
+      const productId = resolveRequestProductId(req);
+      const { code, studentName, targetPlan } = req.body || {};
 
-    if (!code || typeof code !== 'string') {
-      res.status(400).json({ success: false, error: 'Coupon code is required.' });
-      return;
+      if (!code || typeof code !== 'string') {
+        res.status(400).json({ success: false, error: 'Coupon code is required.' });
+        return;
+      }
+
+      const result = subscriptionStore.redeemCoupon(
+        code,
+        actor.email,
+        studentName || req.authUser?.name,
+        targetPlan,
+        productId
+      );
+      if (!result.success) {
+        res.status(400).json({ success: false, error: result.error });
+        return;
+      }
+
+      res.json({
+        success: true,
+        message: 'Coupon redeemed successfully!',
+        planGranted: result.planGranted,
+        productIdsGranted: result.productIdsGranted,
+        durationDaysGranted: result.coupon?.durationDays || 30,
+        expiresAt: result.expiresAt,
+        subscription: result.subscription,
+        discountApplied: result.discountApplied,
+      });
+    } catch (err: unknown) {
+      console.error('[API /api/coupons/redeem error]:', err);
+      res.status(500).json({ success: false, error: 'Coupon redemption failed' });
     }
-
-    const result = subscriptionStore.redeemCoupon(
-      code,
-      actor.email,
-      studentName || req.authUser?.name,
-      targetPlan,
-      productId
-    );
-    if (!result.success) {
-      res.status(400).json({ success: false, error: result.error });
-      return;
-    }
-
-    res.json({
-      success: true,
-      message: 'Coupon redeemed successfully!',
-      planGranted: result.planGranted,
-      productIdsGranted: result.productIdsGranted,
-      durationDaysGranted: result.coupon?.durationDays || 30,
-      expiresAt: result.expiresAt,
-      subscription: result.subscription,
-      discountApplied: result.discountApplied,
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Coupon redemption failed';
-    res.status(500).json({ success: false, error: message });
   }
-});
+);
 
 // --- TWO-MEMBER FAMILY PLAN ROUTES (STRICT FIREBASE AUTH + PRIVACY ISOLATION) ---
 app.get('/api/family/status', requireVerifiedFirebaseAuth, (req: Request, res: Response) => {
@@ -457,6 +533,13 @@ app.post(
   (req: Request, res: Response) => {
     try {
       const user = req.authUser!;
+      if (!user.emailVerified) {
+        res.status(403).json({
+          success: false,
+          error: 'Please verify your email address (or sign in with Google) to send Family Plan invitations.',
+        });
+        return;
+      }
       const { invitedEmail } = req.body || {};
       const result = subscriptionStore.createFamilyInvitation({
         ownerUid: user.uid,
@@ -475,8 +558,8 @@ app.post(
         invitation: result.invitation,
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to create family invitation';
-      res.status(500).json({ success: false, error: message });
+      console.error('[API /api/family/invitations error]:', err);
+      res.status(500).json({ success: false, error: 'Failed to create family invitation' });
     }
   }
 );
@@ -488,6 +571,13 @@ app.post(
   (req: Request, res: Response) => {
     try {
       const user = req.authUser!;
+      if (!user.emailVerified) {
+        res.status(403).json({
+          success: false,
+          error: 'Please verify your email address (or sign in with Google) before accepting a Family Plan invitation.',
+        });
+        return;
+      }
       const { token } = req.params;
       const result = subscriptionStore.acceptFamilyInvitation({
         token,
@@ -507,8 +597,8 @@ app.post(
         family: result.family,
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to accept invitation';
-      res.status(500).json({ success: false, error: message });
+      console.error('[API /api/family/invitations/accept error]:', err);
+      res.status(500).json({ success: false, error: 'Failed to accept invitation' });
     }
   }
 );
@@ -519,6 +609,13 @@ app.post(
   (req: Request, res: Response) => {
     try {
       const user = req.authUser!;
+      if (!user.emailVerified) {
+        res.status(403).json({
+          success: false,
+          error: 'Please verify your email address (or sign in with Google) to manage invitations.',
+        });
+        return;
+      }
       const { inviteId } = req.params;
       const result = subscriptionStore.revokeFamilyInvitation(inviteId, user.email, user.uid);
       if (!result.success) {
@@ -527,8 +624,8 @@ app.post(
       }
       res.json({ success: true, message: 'Invitation revoked.' });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to revoke invitation';
-      res.status(500).json({ success: false, error: message });
+      console.error('[API /api/family/invitations/revoke error]:', err);
+      res.status(500).json({ success: false, error: 'Failed to revoke invitation' });
     }
   }
 );
@@ -536,6 +633,13 @@ app.post(
 app.post('/api/family/remove-member', requireVerifiedFirebaseAuth, (req: Request, res: Response) => {
   try {
     const user = req.authUser!;
+    if (!user.emailVerified) {
+      res.status(403).json({
+        success: false,
+        error: 'Please verify your email address (or sign in with Google) to manage Family Plan members.',
+      });
+      return;
+    }
     const result = subscriptionStore.removeFamilyMember({
       actorEmail: user.email,
       actorUid: user.uid,
@@ -550,8 +654,8 @@ app.post('/api/family/remove-member', requireVerifiedFirebaseAuth, (req: Request
       family: result.family,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to remove family member';
-    res.status(500).json({ success: false, error: message });
+    console.error('[API /api/family/remove-member error]:', err);
+    res.status(500).json({ success: false, error: 'Failed to remove family member' });
   }
 });
 
@@ -561,6 +665,13 @@ app.post(
   (req: Request, res: Response) => {
     try {
       const user = req.authUser!;
+      if (!user.emailVerified) {
+        res.status(403).json({
+          success: false,
+          error: 'Please verify your email address (or sign in with Google) to transfer Family Plan ownership.',
+        });
+        return;
+      }
       const result = subscriptionStore.transferFamilyOwnership({
         currentOwnerEmail: user.email,
         currentOwnerUid: user.uid,
@@ -575,143 +686,279 @@ app.post(
         family: result.family,
       });
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to transfer ownership';
-      res.status(500).json({ success: false, error: message });
+      console.error('[API /api/family/transfer-ownership error]:', err);
+      res.status(500).json({ success: false, error: 'Failed to transfer ownership' });
     }
   }
 );
 
 // --- ADMIN CONTROL & SERVER-VERIFIED AUTH ROUTES ---
-app.get('/api/admin/auth/status', (req: Request, res: Response) => {
+const QUERY_ADMIN_CREDENTIAL_KEYS = [
+  'token',
+  'admintoken',
+  'admin_token',
+  'x-admin-token',
+  'password',
+  'adminpassword',
+  'admin_password',
+  'x-admin-password',
+];
+
+const rejectQueryAdminCredentials = (req: Request, res: Response, next: () => void) => {
+  const queryKeys = Object.keys(req.query || {}).map(k => k.toLowerCase());
+  if (queryKeys.some(k => QUERY_ADMIN_CREDENTIAL_KEYS.includes(k))) {
+    res.status(400).json({
+      success: false,
+      error: 'Admin credentials and session tokens must not be passed in URL query parameters.',
+      code: 'QUERY_TOKEN_FORBIDDEN',
+    });
+    return;
+  }
+  next();
+};
+
+const requireAdminSecurityConfigured = (_req: Request, res: Response, next: () => void) => {
+  if (!isFirebaseVerificationConfigured()) {
+    res.status(503).json({
+      success: false,
+      error: 'Admin authentication unavailable: Firebase token verification is not configured.',
+      code: 'ADMIN_AUTH_MISCONFIGURED',
+    });
+    return;
+  }
+  if (!subscriptionStore.isAdminAllowlistConfigured()) {
+    res.status(403).json({
+      success: false,
+      error: 'Admin authentication unavailable: Server admin allowlist is not configured.',
+      code: 'ADMIN_ALLOWLIST_MISSING',
+    });
+    return;
+  }
+  next();
+};
+
+app.use('/api/admin', rejectQueryAdminCredentials);
+
+app.get('/api/admin/auth/status', authRateLimit, (req: Request, res: Response) => {
+  const securityReady =
+    isFirebaseVerificationConfigured() && subscriptionStore.isAdminAllowlistConfigured();
   const status = subscriptionStore.getAdminAuthStatus();
   const isVerifiedAdminEmail = Boolean(
-    req.authUser?.email && subscriptionStore.isAuthorizedAdmin(req.authUser.email)
+    securityReady &&
+      req.authUser?.email &&
+      req.authUser.emailVerified === true &&
+      subscriptionStore.isAuthorizedAdmin(req.authUser.email)
   );
   res.json({
     success: true,
-    ...status,
+    requiresBootstrap: isVerifiedAdminEmail ? status.requiresBootstrap : false,
+    hasEnvPasscode: isVerifiedAdminEmail ? status.usesEnvPasscode : false,
+    hasStoredHash: isVerifiedAdminEmail ? status.hasConfiguredPasscode : false,
     isVerifiedAdminEmail,
   });
 });
 
-app.post('/api/admin/auth/bootstrap', authRateLimit, (req: Request, res: Response) => {
-  try {
-    const { passcode, email } = req.body || {};
-    const actorEmail = req.authUser?.email || email || 'yashkhairnar77777@gmail.com';
-    const result = subscriptionStore.bootstrapAdminPasscode(passcode, actorEmail);
-    if (!result.success) {
-      res.status(400).json({ success: false, error: result.error });
+app.post(
+  '/api/admin/auth/bootstrap',
+  authRateLimit,
+  requireAdminSecurityConfigured,
+  requireVerifiedFirebaseAuth,
+  (req: Request, res: Response) => {
+    try {
+      if (
+        !req.authUser ||
+        req.authUser.emailVerified !== true ||
+        !subscriptionStore.isAuthorizedAdmin(req.authUser.email)
+      ) {
+        res.status(403).json({
+          success: false,
+          error: 'First-time admin passcode setup requires signing in with a verified allowlisted administrator Google account.',
+        });
+        return;
+      }
+
+      const { passcode } = req.body || {};
+      const actorEmail = req.authUser.email;
+      const result = subscriptionStore.bootstrapAdminPasscode(passcode, actorEmail);
+      if (!result.success) {
+        res.status(400).json({ success: false, error: result.error });
+        return;
+      }
+
+      const session = subscriptionStore.createAdminSession(actorEmail);
+      res.json({
+        success: true,
+        message: 'Administrator passcode claimed and hashed securely.',
+        token: session.token,
+        expiresAt: session.expiresAt,
+        adminEmail: actorEmail,
+      });
+    } catch (err: unknown) {
+      console.error('[API /api/admin/auth/bootstrap error]:', err);
+      res.status(500).json({ success: false, error: 'Admin setup failed' });
+    }
+  }
+);
+
+app.post(
+  '/api/admin/auth/verify-firebase',
+  authRateLimit,
+  requireAdminSecurityConfigured,
+  requireVerifiedFirebaseAuth,
+  (req: Request, res: Response) => {
+    if (
+      !req.authUser ||
+      req.authUser.emailVerified !== true ||
+      !subscriptionStore.isAuthorizedAdmin(req.authUser.email)
+    ) {
+      res.status(403).json({
+        success: false,
+        error: 'Signed-in Google account is not authorized as an administrator.',
+      });
       return;
     }
 
-    const session = subscriptionStore.createAdminSession(actorEmail);
+    const session = subscriptionStore.createAdminSession(req.authUser.email);
     res.json({
       success: true,
-      message: 'Administrator passcode claimed and hashed securely.',
+      message: 'Admin verified via Firebase Authentication.',
       token: session.token,
       expiresAt: session.expiresAt,
-      adminEmail: actorEmail,
+      adminEmail: req.authUser.email,
     });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Admin setup failed';
-    res.status(500).json({ success: false, error: message });
   }
-});
+);
 
-app.post('/api/admin/auth/verify-firebase', authRateLimit, (req: Request, res: Response) => {
-  if (!req.authUser || !subscriptionStore.isAuthorizedAdmin(req.authUser.email)) {
-    res.status(403).json({
-      success: false,
-      error: 'Signed-in Google account is not authorized as an administrator.',
-    });
+app.post(
+  '/api/admin/auth/verify-password',
+  authRateLimit,
+  requireAdminSecurityConfigured,
+  requireVerifiedFirebaseAuth,
+  (req: Request, res: Response) => {
+    try {
+      if (
+        !req.authUser ||
+        req.authUser.emailVerified !== true ||
+        !subscriptionStore.isAuthorizedAdmin(req.authUser.email)
+      ) {
+        res.status(403).json({
+          success: false,
+          error: 'Administrator verification requires a verified allowlisted Firebase Google account.',
+        });
+        return;
+      }
+
+      const { password } = req.body || {};
+      if (!password || typeof password !== 'string') {
+        res.status(400).json({ success: false, error: 'Password is required.' });
+        return;
+      }
+
+      if (subscriptionStore.getAdminAuthStatus().requiresBootstrap) {
+        res.status(400).json({
+          success: false,
+          error: 'No admin passcode configured yet. Sign in with the authorized Google Admin account to complete first-time setup.',
+          requiresBootstrap: true,
+        });
+        return;
+      }
+
+      if (!subscriptionStore.verifyAdminPassword(password)) {
+        res.status(401).json({
+          success: false,
+          error: 'Incorrect administrator passcode. Access denied.',
+        });
+        return;
+      }
+
+      const actorEmail = req.authUser.email;
+      const session = subscriptionStore.createAdminSession(actorEmail);
+      res.json({
+        success: true,
+        message: 'Admin authentication successful.',
+        token: session.token,
+        expiresAt: session.expiresAt,
+        adminEmail: actorEmail,
+      });
+    } catch (err: unknown) {
+      console.error('[API /api/admin/auth/verify-password error]:', err);
+      res.status(500).json({ success: false, error: 'Admin authentication failed' });
+    }
+  }
+);
+
+app.get('/api/admin/auth/check', authRateLimit, (req: Request, res: Response) => {
+  if (!isFirebaseVerificationConfigured() || !subscriptionStore.isAdminAllowlistConfigured()) {
+    res.json({ success: true, isAuthenticated: false });
     return;
   }
-
-  const session = subscriptionStore.createAdminSession(req.authUser.email);
-  res.json({
-    success: true,
-    message: 'Admin verified via Firebase Authentication.',
-    token: session.token,
-    expiresAt: session.expiresAt,
-    adminEmail: req.authUser.email,
-  });
-});
-
-app.post('/api/admin/auth/verify-password', authRateLimit, (req: Request, res: Response) => {
-  try {
-    const { password, email } = req.body || {};
-    if (!password || typeof password !== 'string') {
-      res.status(400).json({ success: false, error: 'Password is required.' });
-      return;
-    }
-
-    if (subscriptionStore.getAdminAuthStatus().requiresBootstrap) {
-      res.status(400).json({
-        success: false,
-        error: 'No admin passcode configured yet. Complete first-time setup first.',
-        requiresBootstrap: true,
-      });
-      return;
-    }
-
-    if (!subscriptionStore.verifyAdminPassword(password)) {
-      res.status(401).json({
-        success: false,
-        error: 'Incorrect administrator passcode. Access denied.',
-      });
-      return;
-    }
-
-    const actorEmail = req.authUser?.email || email || 'yashkhairnar77777@gmail.com';
-    const session = subscriptionStore.createAdminSession(actorEmail);
-    res.json({
-      success: true,
-      message: 'Admin authentication successful.',
-      token: session.token,
-      expiresAt: session.expiresAt,
-      adminEmail: actorEmail,
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Admin authentication failed';
-    res.status(500).json({ success: false, error: message });
+  if (req.authUser) {
+    const isVerifiedAdmin = Boolean(
+      req.authUser.email &&
+        req.authUser.emailVerified === true &&
+        subscriptionStore.isAuthorizedAdmin(req.authUser.email)
+    );
+    res.json({ success: true, isAuthenticated: isVerifiedAdmin });
+    return;
   }
+  const adminToken = req.headers['x-admin-token'] as string | undefined;
+  const hasValidToken = subscriptionStore.isValidAdminSession(adminToken);
+  res.json({ success: true, isAuthenticated: hasValidToken });
 });
 
-app.get('/api/admin/auth/check', (req: Request, res: Response) => {
-  const adminToken = (req.headers['x-admin-token'] as string) || (req.query.adminToken as string);
-  const hasValidToken = subscriptionStore.isValidAdminSession(adminToken);
-  const hasVerifiedAdmin = Boolean(
-    req.authUser?.email && subscriptionStore.isAuthorizedAdmin(req.authUser.email)
-  );
-  res.json({ success: true, isAuthenticated: hasValidToken || hasVerifiedAdmin });
+app.post('/api/admin/auth/logout', authRateLimit, (req: Request, res: Response) => {
+  const adminToken = req.headers['x-admin-token'] as string | undefined;
+  subscriptionStore.revokeAdminSession(adminToken);
+  res.json({ success: true, message: 'Admin session locked.' });
 });
 
 const requireAdmin = (req: Request, res: Response, next: () => void) => {
-  const adminToken = (req.headers['x-admin-token'] as string) || (req.query.adminToken as string);
-  const adminPassword = req.headers['x-admin-password'] as string;
-
-  // 1. Cryptographically verified Firebase Admin user
-  if (req.authUser?.email && subscriptionStore.isAuthorizedAdmin(req.authUser.email)) {
-    next();
+  if (!isFirebaseVerificationConfigured() || !subscriptionStore.isAdminAllowlistConfigured()) {
+    authRateLimit(req, res, () => {
+      res.status(403).json({
+        success: false,
+        error: 'Access denied: Admin authentication or allowlist configuration is missing.',
+        code: 'ADMIN_CONFIG_MISSING',
+        needsAuth: true,
+      });
+    });
     return;
   }
 
-  // 2. Active server-issued admin session token
+  // 1. If a Firebase Bearer identity is presented, enforce that it is a verified allowlisted admin
+  if (req.authUser) {
+    if (
+      req.authUser.email &&
+      req.authUser.emailVerified === true &&
+      subscriptionStore.isAuthorizedAdmin(req.authUser.email)
+    ) {
+      next();
+      return;
+    }
+    authRateLimit(req, res, () => {
+      res.status(403).json({
+        success: false,
+        error: 'Access denied: Signed-in account is not an authorized verified administrator.',
+        code: 'ADMIN_FORBIDDEN',
+        needsAuth: true,
+      });
+    });
+    return;
+  }
+
+  // 2. Active server-issued admin session token (header only, never query param, no x-admin-password)
+  const adminToken = req.headers['x-admin-token'] as string | undefined;
   if (adminToken && subscriptionStore.isValidAdminSession(adminToken)) {
     next();
     return;
   }
 
-  // 3. Explicit header passcode matching scrypt/env passcode
-  if (adminPassword && subscriptionStore.verifyAdminPassword(adminPassword)) {
-    next();
-    return;
-  }
-
-  res.status(401).json({
-    success: false,
-    error: 'Access denied: Verified administrator session or Firebase admin sign-in required.',
-    needsAuth: true,
+  authRateLimit(req, res, () => {
+    res.status(401).json({
+      success: false,
+      error: 'Access denied: Verified administrator session or Firebase admin sign-in required.',
+      needsAuth: true,
+    });
   });
 };
 
@@ -789,8 +1036,34 @@ app.get('/api/admin/coupons', requireAdmin, (_req: Request, res: Response) => {
 app.post('/api/admin/coupons', requireAdmin, (req: Request, res: Response) => {
   try {
     const adminEmail = getRequestAdminEmail(req);
+    const {
+      code,
+      type,
+      category,
+      discountValue,
+      durationDays,
+      targetPlan,
+      applicableProducts,
+      maxRedemptions,
+      perStudentLimit,
+      startDate,
+      expiryDate,
+      description,
+    } = req.body || {};
+
     const result = subscriptionStore.createCoupon({
-      ...req.body,
+      code: typeof code === 'string' ? code : '',
+      type,
+      category,
+      discountValue: Number(discountValue) || 0,
+      durationDays: Number(durationDays) || 30,
+      targetPlan,
+      applicableProducts,
+      maxRedemptions: maxRedemptions !== undefined ? Number(maxRedemptions) : undefined,
+      perStudentLimit: perStudentLimit !== undefined ? Number(perStudentLimit) : undefined,
+      startDate: startDate !== undefined ? Number(startDate) : undefined,
+      expiryDate: expiryDate !== undefined ? Number(expiryDate) : undefined,
+      description: typeof description === 'string' ? description : undefined,
       adminEmail,
     });
 
@@ -801,8 +1074,8 @@ app.post('/api/admin/coupons', requireAdmin, (req: Request, res: Response) => {
 
     res.json({ success: true, coupon: result.coupon });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to create coupon';
-    res.status(500).json({ success: false, error: message });
+    console.error('[API /api/admin/coupons error]:', err);
+    res.status(500).json({ success: false, error: 'Failed to create coupon' });
   }
 });
 
@@ -992,14 +1265,51 @@ app.get('/api/admin/audit-logs', requireAdmin, (_req: Request, res: Response) =>
   }
 });
 
+app.get('/api/admin/config', requireAdmin, (_req: Request, res: Response) => {
+  try {
+    res.json({
+      success: true,
+      merchantConfig: subscriptionStore.getMerchantConfig(),
+    });
+  } catch (err: unknown) {
+    console.error('[API /api/admin/config get error]:', err);
+    res.status(500).json({ success: false, error: 'Failed to retrieve merchant config' });
+  }
+});
+
 app.post('/api/admin/config', requireAdmin, (req: Request, res: Response) => {
   try {
     const adminEmail = getRequestAdminEmail(req);
-    const updated = subscriptionStore.updateMerchantConfig(req.body, adminEmail);
+    const {
+      merchantUpiId,
+      merchantName,
+      merchantBank,
+      accountNumber,
+      ifscCode,
+      accountType,
+      branchName,
+      qrImageUrl,
+      instructions,
+    } = req.body || {};
+
+    const updated = subscriptionStore.updateMerchantConfig(
+      {
+        merchantUpiId,
+        merchantName,
+        merchantBank,
+        accountNumber,
+        ifscCode,
+        accountType,
+        branchName,
+        qrImageUrl,
+        instructions,
+      },
+      adminEmail
+    );
     res.json({ success: true, merchantConfig: updated });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to update merchant config';
-    res.status(500).json({ success: false, error: message });
+    console.error('[API /api/admin/config error]:', err);
+    res.status(500).json({ success: false, error: 'Failed to update merchant config' });
   }
 });
 
@@ -1009,8 +1319,8 @@ app.get('/api/providers/status', (_req: Request, res: Response) => {
     const status = orchestrator.getStatus();
     res.json({ success: true, status });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Failed to retrieve provider status';
-    res.status(500).json({ success: false, error: message });
+    console.error('[API /api/providers/status error]:', err);
+    res.status(500).json({ success: false, error: 'Failed to retrieve provider status' });
   }
 });
 
@@ -1022,7 +1332,6 @@ app.post('/api/chat', aiRateLimit, async (req: Request, res: Response) => {
       selectedClass,
       collegeCourse,
       competitiveExamCategory,
-      studentName,
       primaryGoal,
       subject,
       language,
@@ -1043,7 +1352,6 @@ app.post('/api/chat', aiRateLimit, async (req: Request, res: Response) => {
       selectedClass,
       collegeCourse,
       competitiveExamCategory,
-      studentName,
       primaryGoal,
       subject,
       language,
@@ -1055,7 +1363,7 @@ app.post('/api/chat', aiRateLimit, async (req: Request, res: Response) => {
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Chat processing failed';
     console.error('[API /api/chat error]:', message);
-    res.status(500).json({ success: false, error: message });
+    res.status(500).json({ success: false, error: 'Chat processing failed. Please try again.' });
   }
 });
 
@@ -1086,7 +1394,7 @@ app.post('/api/solve-photo', aiRateLimit, async (req: Request, res: Response) =>
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Photo solving failed';
     console.error('[API /api/solve-photo error]:', message);
-    res.status(500).json({ success: false, error: message });
+    res.status(500).json({ success: false, error: 'Photo solving failed. Please try again.' });
   }
 });
 
@@ -1127,7 +1435,7 @@ app.post('/api/generate-exam', aiRateLimit, async (req: Request, res: Response) 
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Exam generation failed';
     console.error('[API /api/generate-exam error]:', message);
-    res.status(500).json({ success: false, error: message });
+    res.status(500).json({ success: false, error: 'Exam generation failed. Please try again.' });
   }
 });
 
@@ -1154,8 +1462,8 @@ app.post('/api/evaluate-answer', aiRateLimit, async (req: Request, res: Response
 
     res.json({ success: true, data: evaluation });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Answer evaluation failed';
-    res.status(500).json({ success: false, error: message });
+    console.error('[API /api/evaluate-answer error]:', err);
+    res.status(500).json({ success: false, error: 'Answer evaluation failed. Please try again.' });
   }
 });
 
@@ -1205,8 +1513,8 @@ app.post('/api/evaluate-oral-answer', aiRateLimit, async (req: Request, res: Res
 
     res.json({ success: true, data: evaluation });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Oral evaluation failed';
-    res.status(500).json({ success: false, error: message });
+    console.error('[API /api/evaluate-oral-answer error]:', err);
+    res.status(500).json({ success: false, error: 'Oral evaluation failed. Please try again.' });
   }
 });
 
@@ -1242,8 +1550,8 @@ app.post('/api/analyze-doc', aiRateLimit, async (req: Request, res: Response) =>
 
     res.json({ success: true, data: response });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Document analysis failed';
-    res.status(500).json({ success: false, error: message });
+    console.error('[API /api/analyze-doc error]:', err);
+    res.status(500).json({ success: false, error: 'Document analysis failed. Please try again.' });
   }
 });
 
@@ -1267,7 +1575,7 @@ app.post('/api/study-generator/generate', aiRateLimit, async (req: Request, res:
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Study Pack generation failed';
     console.error('[API /api/study-generator/generate error]:', message);
-    res.status(500).json({ success: false, error: message });
+    res.status(500).json({ success: false, error: 'Study Pack generation failed. Please try again.' });
   }
 });
 
@@ -1308,7 +1616,7 @@ RULES:
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Document OCR extraction failed';
     console.error('[API /api/study-generator/ocr error]:', message);
-    res.status(500).json({ success: false, error: message });
+    res.status(500).json({ success: false, error: 'Document OCR extraction failed. Please try again.' });
   }
 });
 
@@ -1340,7 +1648,7 @@ app.post('/api/generate-study-schedule', aiRateLimit, async (req: Request, res: 
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Failed to generate study schedule';
     console.error('[API /api/generate-study-schedule error]:', message);
-    res.status(500).json({ success: false, error: message });
+    res.status(500).json({ success: false, error: 'Failed to generate study schedule. Please try again.' });
   }
 });
 
@@ -1370,7 +1678,11 @@ async function startServer() {
   });
 }
 
-startServer().catch(err => {
-  console.error('[Fatal Error starting server]:', err);
-  process.exit(1);
-});
+export { app };
+
+if (process.env.NODE_ENV !== 'test' && process.env.ORYQEN_DISABLE_AUTO_START !== '1') {
+  startServer().catch(err => {
+    console.error('[Fatal Error starting server]:', err);
+    process.exit(1);
+  });
+}
